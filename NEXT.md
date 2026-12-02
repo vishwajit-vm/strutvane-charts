@@ -1,0 +1,96 @@
+# NEXT.md: `v2/charts`
+
+## 2026-12-02: release preparation for `0.1.0` (plain 0.x)
+
+- Merged `origin/main` (copyright holder, TRADEMARKS.md, docs link). Changesets pre mode exited; the
+  never-released base was reset so `changeset version` gives **0.1.0**.
+- `@strutvane/framework`: dev `0.2.0-next.6` (npm `latest` on 2026-12-02), peer and `strutvane.compat`
+  `^0.2.0-next.6`. The range does not accept framework 0.3.x: widen it (and re-test) once 0.3.0 is out.
+- Two test fixes found by the gate on 2026-12-02 (no change to `src/`):
+  - framework next.6 refuses hand-written SQL on tenant tables outside a tenant unless the caller
+    declares why: `test/support/fixture.ts` now creates and empties the tables inside
+    `runWithoutTenant(reason, ...)`;
+  - `test/server/security.test.ts` depended on the wall clock (rows got `created_at` = today, the
+    ranges were in November 2026): the seeding now pins `Date` to the handler's `NOW`.
+- README status updated (server side released; React widgets not built yet). Example credentials in
+  tests carry `// trufflehog:ignore`.
+- `npm ci` then `npm run ci` 3x in a row, all exit 0: 8 files, 130 tests, coverage 94.93 / 89.23 /
+  100 / 96.07.
+- PR to `main` from the single-commit branch `release/0.1.0`; not merged (the lead merges after the npm
+  trusted publisher and `RELEASE_ENABLED` are set).
+
+## Earlier (2026-11-27; committed in e887f5c)
+
+## Done
+- **Install:** dev dependency `@strutvane/framework` moved from 0.2.0-next.0 (never published) to
+  0.2.0-next.2; `allowScripts` pinned like the sibling repos (esbuild x3 allowed, fsevents refused);
+  lockfile regenerated from the registry. Plain `npm ci` works.
+- **Baseline before the changes:** lint, typecheck and 70 tests passed. Coverage failed (about 64%
+  lines) and the build would have failed (`src/react/index.ts` doesn't exist).
+- **1. Field permissions** (`src/server/fields.ts`, `handler.ts`, `cache.ts`): each metric is narrowed
+  per actor with `PermissionProvider.filterableFields`. If the aggregated field, the split or the date
+  field is unreadable, the metric answers the same 404 as an unknown metric and is left out of the
+  manifest. Groupings and filters are narrowed, and 422 hints name readable fields only. A provider
+  that returns a non-Set is treated as "nothing readable"; one that throws gives a 500. The readable
+  set is part of the cache key.
+- **2. Privacy metrics** (`request.ts` `planFixed`, `calendar.ts` `fixedWindow`, `metric.ts`): no
+  request parameters (`fixed_with_privacy` / `filter_with_privacy` 422). The range is the fixed window
+  containing `now`, cut from a fixed scale, so windows are identical or disjoint. A privacy metric
+  takes one groupBy option, and `range.unit` must equal the date interval. The manifest offers no
+  choices. The remaining limits are in the README.
+- **3. Load** (`limiter.ts`, `engine.ts`, `handler.ts`, `provider.ts`, `installer.ts`):
+  - a per-actor and per-tenant budget, 60 requests a minute by default (429 with `Retry-After`); it
+    is spent only after the permission check;
+  - at most 4 computations at once (429);
+  - a 60 s default cache TTL (config, `.env` and installer);
+  - a default `maxRows` of 20,000;
+  - `neededColumns`: rows are read for the group, split and field only, straight from the model
+    attributes, with no `toJSON`;
+  - the cache key includes the planned window start.
+- **4. Local without a PermissionProvider** (`provider.ts`, `server/loopback.ts`): open only when the
+  request is addressed to a loopback host and comes from a known loopback `clientAddress`. Everything
+  else goes to a deny handler (401/403). Outside `APP_ENV=local`, every request is denied.
+- **Build:** the unbuilt `./react` entry was dropped from tsdown and from the exports until `src/react/`
+  exists.
+- **Docs:** README rewritten (who sees what, privacy limits, load limits, local access). Changeset
+  `.changeset/charts-field-rules-and-limits.md` (minor) added, and pre mode entered with tag `next`
+  (`.changeset/pre.json`), so the next `changeset version` gives 0.2.0-next.0.
+
+## Results (re-run in this session)
+- `npm ci` then `npm run ci` 3 times in a row, all exit 0: 130 tests passed each time. Coverage
+  94.93 statements, 89.23 branches, 100 functions and 96.07 lines (thresholds 90/85/90/90). Build
+  complete.
+- New tests:
+  - `test/server/fields.test.ts`: a matrix over all 64 subsets of readable fields, plus a provider
+    without field rules, a non-Set answer, a throwing provider and the cache key.
+  - `test/server/privacy.test.ts`: every adjacent custom range refused; 200 consecutive days × 3
+    metrics, where every visible cell covers 0 or ≥k rows, cells are identical or disjoint, and no
+    derived (differenced) cell has 1..k-1 rows; 2,000 random `fixedWindow` pairs. Checked to FAIL
+    when `fixedWindow` is swapped back to the sliding `relativeWindow`.
+  - `test/server/load.test.ts`: column selection (no `toJSON`, no secret values), the budget, the
+    concurrency cap, the cache TTL, and limiter/gate units.
+  - `test/provider.test.ts`: loopback-only local access with lookalike hosts, Host-header
+    mismatch, unknown and remote peers; settings; the cache store; the metrics token.
+  - `test/installer.test.ts` and `test/shared.test.ts`: installer, patcher, URLs, widgets, messages,
+    calendar and cache helpers.
+
+## Failures seen and fixed on the way
+- The shared test handlers hit the new budget (the clock is fixed in tests), so they now pass
+  `rateLimit: false`. Dedicated tests cover the budget.
+- Python edits on Windows wrote CRLF line endings; they were normalised to LF (biome is clean).
+
+## Next
+1. Commit on `v2/charts` with the personal identity (conventional `fix:`/`feat:` commit, `-s`) and
+   push, after `node scripts/identity-check.mjs` prints OK.
+2. Framework extension (hub decision needed): a column list (`select`) or aggregate push-down on the
+   query builder, so grouped metrics stop fetching whole rows. Then `engine.ts` uses it, and only
+   that file changes.
+3. Optional: push category-count metrics down to `count()` per declared value. This needs no
+   framework change.
+4. The React widgets (`src/react/`), then restore the `./react` entry in tsdown and the exports.
+   The `react` peer dependency is still declared (optional).
+5. The security reviewer re-checks the diff; RELEASE-READINESS rows.
+
+## How to verify
+`npm ci` then `npm run ci` (3 times in a row). The privacy suite alone:
+`npx vitest run test/server/privacy.test.ts`.
