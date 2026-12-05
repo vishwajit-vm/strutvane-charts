@@ -219,7 +219,7 @@ describe('charts provider', () => {
 
   test('other requests pass through; a disabled provider answers nothing', async () => {
     const app = await boot({ metrics: [count], env: { APP_ENV: 'local' } })
-    expect(await app.ask('http://localhost/api/v1/invoices', { clientAddress: '127.0.0.1' })).toBe(
+    expect(await app.ask('http://localhost/api/invoices', { clientAddress: '127.0.0.1' })).toBe(
       undefined,
     )
     const off = await boot({

@@ -1,5 +1,15 @@
 # NEXT.md: `v2/charts`
 
+## 2026-12-06: framework 0.3 (plan item 0.4-6, decision #141)
+
+- `@strutvane/framework` dev `0.3.1` (npm `latest`), peer and `strutvane.compat` `^0.3.0` (README too).
+  No source change was needed; the typecheck and tests pass against 0.3.1. One test URL follows the
+  apps' `/api` prefix (`/api/invoices`, was `/api/v1/invoices`; a pass-through case only). The
+  lockfile's own version (still `0.0.0`) is now `0.1.0`. Version stays `0.1.0`.
+- `npm ci` then `npm run ci` 3x in a row, all exit 0: 8 files, 130 tests, coverage 94.93 / 89.23 /
+  100 / 96.07.
+- Still not merged: the lead merges once the npm trusted publisher and `RELEASE_ENABLED` are set up.
+
 ## 2026-12-02: release preparation for `0.1.0` (plain 0.x)
 
 - Merged `origin/main` (copyright holder, TRADEMARKS.md, docs link). Changesets pre mode exited; the
