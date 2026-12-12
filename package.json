@@ -71,7 +71,7 @@
     "test:perf": "vitest run --config vitest.perf.config.ts"
   },
   "peerDependencies": {
-    "@strutvane/framework": "^0.3.0",
+    "@strutvane/framework": "^0.4.0",
     "react": "^19.2.0"
   },
   "peerDependenciesMeta": {
@@ -83,7 +83,7 @@
     "@biomejs/biome": "2.6.7",
     "@changesets/cli": "3.0.3",
     "@electric-sql/pglite": "0.5.16",
-    "@strutvane/framework": "0.3.1",
+    "@strutvane/framework": "0.4.2",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.10",
@@ -117,7 +117,7 @@
       "widgets",
       "dashboard"
     ],
-    "compat": "^0.3.0",
+    "compat": "^0.4.0",
     "installer": "./dist/installer.mjs",
     "docs": "https://github.com/vishwajit-vm/strutvane-charts#readme"
   },

@@ -1,5 +1,23 @@
 # NEXT.md: `v2/charts`
 
+## 2026-12-12: framework 0.4 (`release/0.1.0`, PR #2)
+
+- `@strutvane/framework` dev `0.4.2` (npm `latest`), peer and `strutvane.compat` `^0.4.0` (the 0.4 CLI
+  refuses add-ons that still declare `^0.3.0`). CHANGELOG 0.1.0 and README say so. No source or test
+  change was needed: every subpath used (`.`, `/contracts`, `/core`, `/database`, `/devkit`) exists in
+  0.4.2, and the query builder, tenancy and permission APIs the metrics use behave as before. The
+  routes already sit under the apps' `/api` prefix (`/api/_charts`).
+- Synced from strutvane-tooling `origin/main` 5c2946e: `.npmrc` (`min-release-age-exclude` for
+  `strutvane`/`create-strutvane`, `prefer-online`) and `ci.yml` (new `integration` job; this repo has
+  no `test:integration`, so it passes without running anything).
+- Version stays `0.1.0` (already versioned; no pending changeset). Lockfile resolves only from the npm
+  registry; `npm audit --omit=dev --audit-level=high`: 0 vulnerabilities.
+- `npm ci` then `npm run ci` 3x in a row, all exit 0: 8 files, 130 tests, coverage 94.93 / 89.23 /
+  100 / 96.07. `check-code-rules`, `check-deps`, `check-package` (29 files) pass.
+- Still open (unchanged): aggregate push-down once framework query aggregates ship (RFC-0014), the
+  React widgets, the security re-check. No `CLAUDE.md` in this repo yet.
+- Still not merged: the lead merges once the npm trusted publisher and `RELEASE_ENABLED` are set up.
+
 ## 2026-12-06: framework 0.3 (plan item 0.4-6, decision #141)
 
 - `@strutvane/framework` dev `0.3.1` (npm `latest`), peer and `strutvane.compat` `^0.3.0` (README too).
