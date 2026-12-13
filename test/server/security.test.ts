@@ -159,6 +159,66 @@ describe.each(ENGINES)('security on %s', (engine) => {
       })
     })
 
+    /**
+     * N-08: metric names must not be probeable. For a caller who may not view a metric, the
+     * answer must not depend on whether the name exists, whatever the reason it is hidden
+     * (unknown, no viewAny, unreadable fields, an invalid name) and whatever the method.
+     */
+    test('attack: no metric-name enumeration, signed out or signed in, by any method', async () => {
+      const probes = [
+        '/metrics/invoices.count', // real, refused
+        '/metrics/invoices.revenue', // real, refused, with groupings and filters
+        '/metrics/no.such.metric', // unknown
+        '/metrics/invoices.count?groupBy=nope&filter[x][eq]=1', // real, invalid params
+        '/metrics/Invalid%20Name', // not a valid name
+        '/metrics/invoices.count/extra', // not a metric path
+        '/nothing-here',
+      ]
+      const closed = createChartsHandler({ metrics, permissions: permissions({ allow: false }) })
+      // Allowed, but the aggregated and date fields are unreadable: hidden too.
+      const narrowed = createChartsHandler({
+        metrics,
+        permissions: permissions({ allow: true, readable: ['status'] }),
+      })
+      const fingerprint = (a: { status: number; body: unknown; headers: Headers }) =>
+        JSON.stringify([
+          a.status,
+          a.body,
+          a.headers.get('content-type'),
+          a.headers.get('www-authenticate'),
+        ])
+      for (const handler of [closed, narrowed]) {
+        for (const actor of [null, USER]) {
+          for (const method of ['GET', 'HEAD', 'POST', 'DELETE']) {
+            const seen = new Set<string>()
+            for (const probe of probes) {
+              // A plain count has no field to hide, so the narrowed provider rightly shows it.
+              if (handler === narrowed && probe.startsWith('/metrics/invoices.count?')) continue
+              if (handler === narrowed && probe === '/metrics/invoices.count') continue
+              const answer = await call(handler, probe, { actor, tenantId: TENANT_A }, method)
+              seen.add(fingerprint(answer))
+              expect(JSON.stringify(answer.body)).not.toMatch(
+                /invoices|customer_id|issued_on|"total"/,
+              )
+            }
+            // One answer for every probe: 405 for writes, 401 signed out, 404 signed in.
+            expect([...seen], `${actor === null ? 'guest' : 'user'} ${method}`).toHaveLength(1)
+            const expected =
+              method === 'POST' || method === 'DELETE' ? 405 : actor === null ? 401 : 404
+            expect(JSON.parse(seen.values().next().value ?? '[]')[0]).toBe(expected)
+          }
+        }
+      }
+    })
+
+    test('an authorised admin sees the metric and its manifest entry; the same names stay hidden to others', async () => {
+      const open = createChartsHandler({ metrics, permissions: permissions({ allow: true }) })
+      const manifest = await call(open, '/manifest', { actor: USER, tenantId: TENANT_A })
+      expect(manifest.status).toBe(200)
+      expect(JSON.stringify(manifest.body)).toContain('invoices.count')
+      result(await call(open, '/metrics/invoices.count', { actor: USER, tenantId: TENANT_A }))
+    })
+
     test('no tenant: tenant tables answer 403, never every tenant', async () => {
       const answer = await call(open, '/metrics/invoices.count', { actor: USER })
       expect(answer.status).toBe(403)
@@ -192,13 +252,14 @@ describe.each(ENGINES)('security on %s', (engine) => {
       expect(values(answer)).toEqual({ __total__: 1 })
     })
 
-    test('a row filter of FALSE with no permission is 403; for a guest it is 401', async () => {
+    test('a row filter of FALSE with no permission is a 404 like an unknown name; for a guest it is 401', async () => {
       const closed = createChartsHandler({ metrics, permissions: permissions({ allow: false }) })
       const member = await call(closed, '/metrics/invoices.count', {
         actor: USER,
         tenantId: TENANT_A,
       })
-      expect(member.status).toBe(403)
+      expect(member.status).toBe(404)
+      expect(member.body['code']).toBe('not_found')
       const guest = await call(closed, '/metrics/invoices.count', {
         actor: null,
         tenantId: TENANT_A,
@@ -207,13 +268,13 @@ describe.each(ENGINES)('security on %s', (engine) => {
       expect(guest.body['code']).toBe('unauthenticated')
     })
 
-    test('permission is checked before validation: no field names leak in a 403', async () => {
+    test('permission is checked before validation: no field names leak in a refusal', async () => {
       const closed = createChartsHandler({ metrics, permissions: permissions({ allow: false }) })
       const answer = await call(closed, '/metrics/invoices.revenue?groupBy=nope&filter[x][eq]=1', {
         actor: USER,
         tenantId: TENANT_A,
       })
-      expect(answer.status).toBe(403)
+      expect(answer.status).toBe(404)
       expect(answer.body['issues']).toBeUndefined()
       expect(JSON.stringify(answer.body)).not.toMatch(/customer_id|issued_on|"total"|allowed/)
     })

@@ -1,5 +1,11 @@
 # @strutvane/charts
 
+## 0.1.1
+
+### Patch Changes
+
+- Metric names can no longer be probed (acceptance N-08). A metric the caller may not view now answers exactly like a name that doesn't exist: 401 for every name when signed out (previously 401 for a real name and 404 for an unknown one), 404 `not_found` when signed in (previously 403 for a real name). This covers a missing `viewAny`, unreadable aggregated/split/date fields and invalid names alike. The method is checked before the name, so a POST answers 405 for every name.
+
 ## 0.1.0
 
 ### Minor Changes
