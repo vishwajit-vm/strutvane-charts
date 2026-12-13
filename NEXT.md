@@ -1,5 +1,21 @@
 # NEXT.md: `v2/charts`
 
+## 2026-12-13: framework 0.4 or 0.5 (`release/0.1.0`, PR #2)
+
+- Framework 0.5.0 is on npm `latest`, so the package now accepts both lines: peer and
+  `strutvane.compat` `^0.4.0 || ^0.5.0`, dev `@strutvane/framework` `0.5.0` (tests run on the newest
+  line). CHANGELOG 0.1.0 and README ("Needs": framework 0.4 or 0.5) say so. Version stays `0.1.0`,
+  no changeset.
+- No source or test change was needed. 0.5.0 adds query aggregates and `selectRows()` (RFC-0014),
+  which could later replace the package's own grouping and stop the database sending whole rows,
+  but the package must keep working on 0.4, so that waits for a later minor.
+- README brought up to date: dynamic npm badge, the stale "Roadmap: phase 3, planned" row removed,
+  install leads with `node strut add charts` (`node strut install:charts` from framework 0.5).
+- Lockfile resolves only from the npm registry; `npm audit --omit=dev --audit-level=high`: 0.
+- `npm ci` then `npm run ci` 3x in a row, all exit 0: 8 files, 130 tests, coverage 94.93 / 89.23 /
+  100 / 96.07.
+- Still not merged: the lead merges once the npm trusted publisher and `RELEASE_ENABLED` are set up.
+
 ## 2026-12-12: framework 0.4 (`release/0.1.0`, PR #2)
 
 - `@strutvane/framework` dev `0.4.2` (npm `latest`), peer and `strutvane.compat` `^0.4.0` (the 0.4 CLI

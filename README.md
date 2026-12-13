@@ -1,5 +1,7 @@
 # strutvane-charts
 
+[![npm](https://img.shields.io/npm/v/@strutvane/charts)](https://www.npmjs.com/package/@strutvane/charts)
+
 > **Status: `0.1.0`, server side only.** Metrics, the aggregate endpoint, the provider and the installer are released and tested; the React widgets are not built yet, so your UI calls the endpoint itself for now.
 
 **Charts**: KPI and chart widgets for your dashboards, computed on the server from named metrics.
@@ -7,13 +9,12 @@
 | | |
 |---|---|
 | Package | `@strutvane/charts` (`0.1.0`) |
-| Needs | `@strutvane/framework` `^0.4.0` (peer); `react` `^19.2.0` is an optional peer for the widgets to come |
+| Needs | `@strutvane/framework` 0.4 or 0.5 (peer); `react` `^19.2.0` is an optional peer for the widgets to come |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
-| Roadmap | phase 3, planned for the 1.0 line ([delivery plan](https://github.com/vishwajit-vm/strutvane/blob/main/docs/21-delivery-plan.md)) |
 | Docs | https://strutvane-docs.vercel.app/ |
 | License | MIT |
 
-It installs itself into a Strutvane app with `node strut install:charts`.
+It installs itself into a Strutvane app with `node strut add charts`, which installs the package and runs its installer. If you installed the package yourself (`npm install @strutvane/charts`), `node strut install:charts` runs the same installer (framework 0.5 or later).
 
 ## How a chart is computed
 
