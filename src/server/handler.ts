@@ -6,14 +6,18 @@
  * - `GET {base}/manifest`: the metrics the actor may view ({@link ChartsManifest}).
  *
  * The order of checks is deliberate (spike 16, finding 9):
- * 1. **Unknown metric → 404**, one identical body whatever the reason, so names can't be probed.
- * 2. **Method → 405** for anything but GET/HEAD.
- * 3. **Permission → 401/403 before validation**: a 422 lists allowed field names, which someone
- *    without `viewAny` must not learn. The check matches the framework's list route: allowed when
+ * 1. **Method → 405** for anything but GET/HEAD, before the name is looked at, so the answer to a
+ *    POST can't tell a real metric from an unknown one.
+ * 2. **Unknown or not viewable → one "hidden" answer** ({@link hiddenProblem}), whatever the reason,
+ *    so metric names can't be probed: signed out it is always 401 (sign in first), signed in it is
+ *    always 404 `not_found`. An unknown name, a metric without `viewAny` and a metric whose fields
+ *    the actor can't read all answer exactly the same.
+ * 3. **Permission before validation**: a 422 lists allowed field names, which someone without
+ *    `viewAny` must not learn. The check matches the framework's list route: allowed when
  *    `can(<permission>.viewAny)` allows it, or when the row filter is not FALSE (conditional rules).
  * 4. **Field permissions** (`fields.ts`): the metric is narrowed to the fields the actor may read
  *    (`PermissionProvider.filterableFields`). A metric whose aggregated field, split or date field
- *    is unreadable answers the same 404 as an unknown name; groupings and filters are narrowed.
+ *    is unreadable is hidden like an unknown name; groupings and filters are narrowed.
  * 5. **Request budget → 429** (`limiter.ts`): per actor and tenant, with `Retry-After`.
  * 6. **Validation → 422** with every issue at once.
  * 7. **Compute**, as the request's tenant, through the query builder (`engine.ts`), at most
@@ -117,6 +121,21 @@ export interface ChartsHandler {
 
 const BASE_PATH = /^\/[A-Za-z0-9/_-]{0,100}$/
 
+/**
+ * The one answer for "there is no metric here for you": an unknown name, a metric the actor may
+ * not view, and a metric whose fields the actor can't read are indistinguishable (acceptance
+ * N-08: signed out, a real name answered 401 and an unknown one 404, so names could be listed).
+ *
+ * Signed out it is 401 for every name, so a client whose session expired is still told to sign in;
+ * signed in it is 404, so a user without `viewAny` can't tell a real metric from a typo.
+ *
+ * @example
+ * if (metric === undefined) throw hiddenProblem(context.actor)
+ */
+function hiddenProblem(actor: Actor | null): ChartsProblem {
+  return new ChartsProblem(actor === null ? 'unauthenticated' : 'not_found')
+}
+
 /** Seconds a result is cached by default (when a cache is given): short enough for dashboards. */
 export const DEFAULT_CACHE_TTL = 60
 
@@ -150,8 +169,8 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
   const gate = createConcurrencyGate(options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT)
 
   /**
-   * `viewAny`, the row filter and the readable fields. Throws 401/403 without `viewAny`, and the
-   * unknown-metric 404 when a field the metric can't do without is unreadable.
+   * `viewAny`, the row filter and the readable fields. Throws {@link hiddenProblem} without
+   * `viewAny`, or when a field the metric can't do without is unreadable.
    */
   const authorize = async (
     metric: ResolvedMetric,
@@ -160,11 +179,10 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
     const permission = `${metric.permission}.viewAny` as const
     const decision = await options.permissions.can(actor, permission, { type: metric.permission })
     const filter = await options.permissions.filterFor(actor, permission, metric.permission)
-    if (!decision.allowed && (filter.op === 'false' || actor === null))
-      throw new ChartsProblem(actor === null ? 'unauthenticated' : 'forbidden')
+    if (!decision.allowed && (filter.op === 'false' || actor === null)) throw hiddenProblem(actor)
     const readable = await readableFields(options.permissions, actor, metric.permission)
     const view = narrowMetric(metric, readable)
-    if (view === undefined) throw new ChartsProblem('not_found')
+    if (view === undefined) throw hiddenProblem(actor)
     return { filter, view, fields: fieldsKey(readable) }
   }
 
@@ -227,9 +245,7 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
     context: ChartsRequestContext,
   ): Promise<Response> => {
     const metric = metrics.get(name)
-    if (metric === undefined) throw new ChartsProblem('not_found')
-    if (request.method !== 'GET' && request.method !== 'HEAD')
-      throw new ChartsProblem('method_not_allowed')
+    if (metric === undefined) throw hiddenProblem(context.actor)
     const resolved = resolve(metric)
     return asTenant(context.tenantId, async () => {
       const { filter, view, fields } = await authorize(resolved, context.actor)
@@ -311,9 +327,12 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
             request.method === 'HEAD',
           )
         }
+        // The method first, before the name is looked at (see the module docs: no probing).
+        if (request.method !== 'GET' && request.method !== 'HEAD')
+          throw new ChartsProblem('method_not_allowed')
         const match = /^\/metrics\/([^/]+)$/.exec(rest)
         const name = match?.[1]
-        if (name === undefined || !isValidName(name)) throw new ChartsProblem('not_found')
+        if (name === undefined || !isValidName(name)) throw hiddenProblem(context.actor)
         return await metricResponse(request, name, context)
       } catch (error) {
         return problemResponse(toProblem(error, logger, rest), catalog)

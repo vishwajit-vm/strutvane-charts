@@ -150,7 +150,7 @@ describe('charts provider', () => {
         // The manifest of a closed provider lists nothing.
         expect(body.metrics, `${url} ${JSON.stringify(extra)}`).toEqual([])
         const metric = await app.ask(url.replace('/manifest', '/metrics/invoices.count'), extra)
-        expect(metric?.status).toBe(403)
+        expect(metric?.status).toBe(404) // hidden like an unknown name
       }
       const anonymous = await app.ask(
         'http://app.example.test/api/_charts/metrics/invoices.count',
@@ -168,8 +168,8 @@ describe('charts provider', () => {
         const response = await app.ask('http://localhost/api/_charts/metrics/invoices.count', {
           clientAddress: '127.0.0.1',
         })
-        expect(response?.status).toBe(403)
-        expect(app.warnings.join('\n')).toContain('every chart answers 403')
+        expect(response?.status).toBe(404)
+        expect(app.warnings.join('\n')).toContain('no chart is visible')
       }
     })
 
@@ -179,7 +179,7 @@ describe('charts provider', () => {
       const response = await app.ask('http://localhost/api/_charts/metrics/invoices.count', {
         clientAddress: '127.0.0.1',
       })
-      expect(response?.status).toBe(403)
+      expect(response?.status).toBe(404)
     })
   })
 

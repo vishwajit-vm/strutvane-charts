@@ -15,7 +15,7 @@
  *   `@strutvane/auth` or any implementation). Without one, charts are open only while
  *   `APP_ENV=local` **and** only to requests from this computer (addressed to a loopback host from
  *   a loopback peer, `server/loopback.ts`), with a warning; every other request, and every request
- *   outside `APP_ENV=local`, is answered 401/403.
+ *   outside `APP_ENV=local`, is answered 401 (signed out) or 404 (signed in), like an unknown metric.
  * - **`http.onRequest`** (handler `charts.serve`, after `auth.identity`): requests under the charts
  *   path are answered here with the actor and tenant the identity layer resolved; every other
  *   request passes through untouched.
@@ -212,7 +212,7 @@ function permissionsFor(
   }
   logger?.warn('charts.no_permission_provider', {
     detail:
-      'No PermissionProvider is bound, so every chart answers 403. Install @strutvane/auth or bind one.',
+      'No PermissionProvider is bound, so no chart is visible (401 signed out, 404 signed in). Install @strutvane/auth or bind one.',
   })
   return { permissions: denyAllPermissions(), localOnly: false }
 }

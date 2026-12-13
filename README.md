@@ -22,7 +22,7 @@ A metric (`defineMetric` in `app/charts/metrics.ts`) fixes the model, the functi
 
 ## Who sees what
 
-- **`viewAny`** decides whether a user may see a metric at all (401/403 otherwise).
+- **`viewAny`** decides whether a user may see a metric at all. A metric someone may not view answers exactly like a name that doesn't exist, so metric names can't be probed: **401** for every name when signed out (sign in first), **404** `not_found` when signed in. A metric whose aggregated, split or date field the user can't read is hidden the same way.
 - **Field rules**: when the app's PermissionProvider implements `filterableFields(actor, resource)` (as `@strutvane/auth` does), every field a metric uses is checked against it for each user. A metric whose aggregated field, split or date field the user may not read answers exactly like an unknown metric (404) and is left out of the manifest. Groupings and filters are narrowed to readable fields; a refused one gets the same 422 as one that doesn't exist, naming only readable fields.
 - Hidden, secret, id and tenant columns are never usable in any metric.
 
@@ -59,4 +59,4 @@ Only the columns a computation needs (the grouping, the split and the aggregated
 
 ## Local development without a PermissionProvider
 
-With `APP_ENV=local` and no PermissionProvider bound, charts are open **only to requests from the same computer**: addressed to `localhost`, `127.0.0.1` or `[::1]`, from a loopback client address (the socket peer, never a forwarded header). Every other request, and every request outside `APP_ENV=local`, gets 401/403. Install `@strutvane/auth` or bind a PermissionProvider for real access rules.
+With `APP_ENV=local` and no PermissionProvider bound, charts are open **only to requests from the same computer**: addressed to `localhost`, `127.0.0.1` or `[::1]`, from a loopback client address (the socket peer, never a forwarded header). Every other request, and every request outside `APP_ENV=local`, gets 401 (signed out) or 404 (signed in). Install `@strutvane/auth` or bind a PermissionProvider for real access rules.

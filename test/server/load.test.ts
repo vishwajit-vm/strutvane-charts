@@ -181,7 +181,7 @@ describe('load limits (sqlite)', () => {
         rateLimit: { requests: 1, perSeconds: 60 },
       })
       for (let i = 0; i < 3; i += 1)
-        expect((await call(handler, '/metrics/invoices.total', ctx)).status).toBe(403)
+        expect((await call(handler, '/metrics/invoices.total', ctx)).status).toBe(404)
     })
   })
 

@@ -1,5 +1,19 @@
 # NEXT.md: `v2/charts`
 
+## 2026-12-13: 0.1.1 acceptance fix (`fix/acceptance-1213`, N-08)
+
+- Enumeration fixed in charts: a metric the caller may not view (no `viewAny`, unreadable fields,
+  unknown or invalid name) answers one way: 401 signed out, 404 `not_found` signed in. The method is
+  checked before the name (405 for every name). Attack test: `test/server/security.test.ts`
+  "attack: no metric-name enumeration" (every probe x guest/user x GET/HEAD/POST/DELETE, one answer).
+- The admin's 404 is NOT a charts bug: `@strutvane/auth` 0.5.0 `filterableFields` returns an empty
+  set for a resource without an auth policy (its provider calls `createPermissionProvider(policies,
+  { roles })` without `schemas`), while `can()` allows the admin by role. Charts must keep treating
+  an empty set as "nothing readable" (fail closed). Needs an auth fix (see the PR body).
+- Residual (low): an unknown name answers without awaiting the permission provider, so a timing
+  difference remains; a misconfigured metric answers 500 to everyone.
+- Next: coordinator gate 3x, merge, release 0.1.1; auth fix so admins see metrics.
+
 ## 2026-12-13: framework 0.4 or 0.5 (`release/0.1.0`, PR #2)
 
 - Framework 0.5.0 is on npm `latest`, so the package now accepts both lines: peer and
