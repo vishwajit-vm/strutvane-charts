@@ -72,8 +72,10 @@ export function cacheKey(parts: CacheKeyParts): string {
           roles: [...parts.actor.roles].sort(),
           permissions: [...(parts.actor.permissions ?? [])].sort(),
         }
+  // The first item is the result format: bump it whenever a cached result would differ from
+  // what the current code computes (2: 0.1.2, privacy folding and `openKeys`).
   const material = JSON.stringify([
-    1,
+    2,
     parts.generation,
     parts.metric,
     parts.params,

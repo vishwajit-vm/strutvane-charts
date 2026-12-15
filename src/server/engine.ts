@@ -34,10 +34,11 @@ import {
   TOTAL_KEY,
   VALUE_SERIES,
 } from '../shared/contract.ts'
-import type { ChartColumn } from './columns.ts'
+import { type ChartColumn, isOpenCategory } from './columns.ts'
+import type { ResolvedGroup } from './metric.ts'
 import { Accumulator } from './numbers.ts'
 import { ChartsProblem } from './problems.ts'
-import type { AggregatePlan } from './request.ts'
+import { type AggregatePlan, isRanked } from './request.ts'
 import { type Cell, suppressSmallGroups } from './suppress.ts'
 
 /** The most rows one grouped metric reads by default (config `maxRows` raises it). */
@@ -128,8 +129,13 @@ export async function computeMetric(
       }
     }),
   )
+  // On a privacy metric, "other" of a top N is always hidden (see suppressSmallGroups):
+  // complementary suppression then hides a partner in its lines.
+  const other = isRanked(plan.group) ? groupKeys.indexOf(OTHER_KEY) : -1
   const suppressedCells =
-    metric.minGroupSize === undefined ? 0 : suppressSmallGroups(grid, metric.minGroupSize)
+    metric.minGroupSize === undefined
+      ? 0
+      : suppressSmallGroups(grid, metric.minGroupSize, new Set(other < 0 ? [] : [other]))
 
   const data: MetricPoint[] = groupKeys.map((key, g) => {
     const values: Record<string, number | null> = {}
@@ -161,6 +167,7 @@ export async function computeMetric(
       minGroupSize: metric.minGroupSize ?? null,
       suppressedCells,
       truncated,
+      ...(hasOpenKeys(plan.group, groupKeys) ? { openKeys: true as const } : {}),
     },
   }
 }
@@ -218,8 +225,34 @@ function keyOf(
     if (date === undefined || plan.interval === undefined) return undefined
     return dateKey(startOfBucket(date, plan.interval))
   }
-  return categoryKey(value)
+  const key = categoryKey(value)
+  // A stored text that happens to spell a reserved key ("__none__", "__other__", "__total__")
+  // must not merge with that group or pose as it: it is counted in "other", never named.
+  if (isRanked(plan.group) && value !== null && value !== undefined && RESERVED.has(key))
+    return OTHER_KEY
+  return key
 }
+
+/** A record id as charts expects one: a whole number or a UUID. */
+const ID_KEY =
+  /^(\d{1,30}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/
+
+/**
+ * Are a result's keys stored values a client must treat as untrusted text (`meta.openKeys`)?
+ * Always for a string group. For a relation group, when any key is not a whole number or a UUID:
+ * the ORM reads foreign ids as integers today, but the marker must not depend on that.
+ *
+ * @example
+ * hasOpenKeys(relationGroup, ['1', '2', '__other__']) // false
+ * hasOpenKeys(relationGroup, ['acme'])                // true
+ */
+export function hasOpenKeys(group: ResolvedGroup | undefined, keys: readonly string[]): boolean {
+  if (isOpenCategory(group?.column)) return true
+  if (group?.kind !== 'relation') return false
+  return keys.some((key) => !RESERVED.has(key) && !ID_KEY.test(key))
+}
+
+const RESERVED: ReadonlySet<string> = new Set([NONE_KEY, OTHER_KEY, TOTAL_KEY])
 
 function categoryKey(value: unknown): string {
   if (value === null || value === undefined) return NONE_KEY
@@ -256,9 +289,22 @@ function cellValue(fn: AggregatePlan['metric']['fn'], acc: Accumulator): number 
 /**
  * The groups to show, in order:
  * - dates: every bucket of the range (empty ones too);
- * - categories: every declared value in declaration order, then "none" if any row had no value;
- * - relations: the top N by the metric's value (ties by key), the rest folded into "other",
- *   then "none".
+ * - enum and boolean categories: every declared value in declaration order, then "none" if any
+ *   row had no value;
+ * - relations and string categories (values from the rows): the top N by the metric's value
+ *   (ties by key), the rest folded into "other", then "none".
+ *
+ * With privacy (`minGroupSize` k), ranked groups follow two more rules:
+ * - **Never name a small group.** A group is folded into "other" when it has fewer than k rows,
+ *   or when any of its cells would be suppressed (fewer than k rows *with a value* for sum and
+ *   avg, the unit suppression uses, per split series too): for a string or an id, the key
+ *   itself says that someone with that value exists (a name, a customer), even with its number
+ *   hidden.
+ * - **Never order by the protected value.** The named groups are the first N **by key**: ranked
+ *   by value, a hidden cell (complementary suppression) would be bounded by its visible
+ *   neighbours ("between 52,000 and 61,000").
+ * Declared values (enums, booleans, dates) are public knowledge, so their small cells stay
+ * listed and are suppressed instead.
  */
 function orderGroups(
   plan: AggregatePlan,
@@ -275,21 +321,32 @@ function orderGroups(
     if (range === undefined || interval === undefined) return { keys: [], truncated: false }
     return { keys: bucketKeys(range.from, range.to, interval), truncated: false }
   }
-  if (group.kind === 'category')
+  if (!isRanked(group))
     return { keys: withNone(group.column.values, seen.has(NONE_KEY)), truncated: false }
 
-  const ranked = [...seen]
-    .filter((key) => key !== NONE_KEY)
-    .map((key) => ({ key, score: totalOf(plan, groups.get(key), newAcc) }))
-    .sort((a, b) => b.score - a.score || compareKeys(a.key, b.key))
-  const kept = ranked.slice(0, plan.limit).map((entry) => entry.key)
-  const folded = ranked.slice(plan.limit)
+  const floor = plan.metric.minGroupSize
+  const folded: string[] = seen.has(OTHER_KEY) ? [OTHER_KEY] : []
+  const candidates: string[] = []
+  for (const key of seen) {
+    if (key === NONE_KEY || key === OTHER_KEY) continue
+    if (floor !== undefined && tooSmallToName(plan, groups.get(key), floor)) folded.push(key)
+    else candidates.push(key)
+  }
+  const ordered =
+    floor === undefined
+      ? candidates
+          .map((key) => ({ key, score: totalOf(plan, groups.get(key), newAcc) }))
+          .sort((a, b) => b.score - a.score || compareKeys(a.key, b.key))
+          .map((entry) => entry.key)
+      : [...candidates].sort(compareKeys)
+  const kept = ordered.slice(0, plan.limit)
+  for (const key of ordered.slice(plan.limit)) folded.push(key)
   if (folded.length > 0) {
     const other = new Map<string, Accumulator>()
     for (const series of seriesKeys) {
       const acc = newAcc()
-      for (const entry of folded) {
-        const cell = groups.get(entry.key)?.get(series)
+      for (const key of folded) {
+        const cell = groups.get(key)?.get(series)
         if (cell !== undefined) acc.merge(cell)
       }
       other.set(series, acc)
@@ -299,6 +356,25 @@ function orderGroups(
   }
   if (seen.has(NONE_KEY)) kept.push(NONE_KEY)
   return { keys: kept, truncated: folded.length > 0 }
+}
+
+/**
+ * May this group not be named on a privacy metric? Fewer than `floor` rows in all, or any cell
+ * that suppression would hide: 1..floor-1 rows for count, 1..floor-1 values for sum and avg
+ * (rows whose value is NULL don't count there, exactly as in the result grid).
+ */
+function tooSmallToName(
+  plan: AggregatePlan,
+  cells: Map<string, Accumulator> | undefined,
+  floor: number,
+): boolean {
+  let rows = 0
+  for (const acc of cells?.values() ?? []) {
+    rows += acc.rows
+    const backing = plan.metric.fn === 'count' ? acc.rows : acc.count
+    if (backing > 0 && backing < floor) return true
+  }
+  return rows < floor
 }
 
 /** A group's value across all its series, for ranking. */
@@ -312,7 +388,28 @@ function totalOf(
   return cellValue(plan.metric.fn, total) ?? Number.NEGATIVE_INFINITY
 }
 
-function compareKeys(a: string, b: string): number {
-  const numeric = /^\d+$/.test(a) && /^\d+$/.test(b)
-  return numeric ? Number(a) - Number(b) : a < b ? -1 : a > b ? 1 : 0
+/**
+ * A total order on group keys: whole numbers (ids) first, by value at any size (no `Number`
+ * rounding above 2^53: shorter first after leading zeros, then digit by digit), then everything
+ * else by code unit, with the raw strings as the last tie-break, so a top-N cut-off never
+ * depends on input order.
+ *
+ * @example
+ * ['10', '9', 'b', 'a'].sort(compareKeys) // ['9', '10', 'a', 'b']
+ */
+export function compareKeys(a: string, b: string): number {
+  const numericA = DIGITS.test(a)
+  const numericB = DIGITS.test(b)
+  // Whole numbers before everything else: mixing the two rules pairwise would not be transitive.
+  if (numericA !== numericB) return numericA ? -1 : 1
+  if (numericA) {
+    const x = a.replace(LEADING_ZEROS, '')
+    const y = b.replace(LEADING_ZEROS, '')
+    if (x.length !== y.length) return x.length - y.length
+    if (x !== y) return x < y ? -1 : 1
+  }
+  return a < b ? -1 : a > b ? 1 : 0
 }
+
+const DIGITS = /^\d+$/
+const LEADING_ZEROS = /^0+(?=\d)/

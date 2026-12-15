@@ -6,6 +6,8 @@
  *   (`api_token`, secret by name; `internal_note`, hidden by the model; `tenant_id`; `id`;
  *   `deleted_at`).
  * - `employees`: people data for the privacy (small-group suppression) tests.
+ * - `posts`: the project lead's 0.1.1 report (a `name` string, a `content` text and a unique
+ *   `email`), plus a per-tenant unique `code`, for grouping by string columns.
  */
 import { PGlite } from '@electric-sql/pglite'
 import type {
@@ -32,6 +34,61 @@ import './tables.ts'
 
 export const TENANT_A = '0193a0b2-0000-7000-8000-00000000000a'
 export const TENANT_B = '0193a0b2-0000-7000-8000-00000000000b'
+
+/**
+ * The framework's sensitive column names and `x_<suffix>` for each sensitive suffix
+ * (`isSensitiveColumn` in @strutvane/framework 0.5.0, read 2026-12-15), plus names only charts'
+ * own layer catches. A parity test checks none of them is ever usable.
+ */
+export const FRAMEWORK_SENSITIVE_NAMES = [
+  'password',
+  'password_hash',
+  'passwd',
+  'passcode',
+  'pin_hash',
+  'token',
+  'secret',
+  'salt',
+  'api_key',
+  'apikey',
+  'private_key',
+  'secret_key',
+  'access_key',
+  'signing_key',
+  'encryption_key',
+  'recovery_codes',
+  'otp',
+  'remember_token',
+  'two_factor_secret',
+  'two_factor_recovery_codes',
+] as const
+export const FRAMEWORK_SENSITIVE_SUFFIXES = [
+  'password',
+  'password_hash',
+  'passwd',
+  'token',
+  'secret',
+  'api_key',
+  'apikey',
+  'private_key',
+  'secret_key',
+  'access_key',
+  'signing_key',
+  'encryption_key',
+  'recovery_codes',
+] as const
+export const CHARTS_ONLY_SECRETS = [
+  'aws_access_key',
+  'webhook_signing_key',
+  'door_passcode',
+  'token_digest',
+  'digest',
+] as const
+const VAULT_SECRETS: readonly string[] = [
+  ...FRAMEWORK_SENSITIVE_NAMES,
+  ...FRAMEWORK_SENSITIVE_SUFFIXES.map((suffix) => `x_${suffix}`),
+  ...CHARTS_ONLY_SECRETS,
+]
 
 const timestamps = [
   { name: 'created_at', kind: 'timestamp', nullable: true },
@@ -88,6 +145,52 @@ export const snapshot: SchemaSnapshot = {
       ],
       indexes: [],
     },
+    posts: {
+      name: 'posts',
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        tenant,
+        { name: 'name', kind: 'string', nullable: true, length: 255 },
+        { name: 'content', kind: 'text', nullable: true },
+        { name: 'email', kind: 'string', nullable: false, length: 255 },
+        { name: 'code', kind: 'string', nullable: false, length: 40 },
+        { name: 'views', kind: 'integer', nullable: false },
+        { name: 'score', kind: 'integer', nullable: true },
+        { name: 'published', kind: 'boolean', nullable: false },
+        ...timestamps,
+      ],
+      indexes: [
+        { name: 'posts_email_unique', columns: ['email'], unique: true },
+        { name: 'posts_tenant_id_code_unique', columns: ['tenant_id', 'code'], unique: true },
+      ],
+    },
+    // Only in the snapshot (never queried): every secret name the framework knows, as varchar.
+    vault: {
+      name: 'vault',
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        tenant,
+        { name: 'label', kind: 'string', nullable: true, length: 80 },
+        ...VAULT_SECRETS.map((name) => ({
+          name,
+          kind: 'string' as const,
+          nullable: true,
+          length: 80,
+        })),
+      ],
+      indexes: [],
+    },
+    // Only in the snapshot: framework bookkeeping, flagged internal.
+    audit_trail: {
+      name: 'audit_trail',
+      internal: true,
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        { name: 'ip_address', kind: 'string', nullable: true, length: 45 },
+        { name: 'action', kind: 'string', nullable: false, length: 40 },
+      ],
+      indexes: [],
+    },
   },
 }
 
@@ -108,6 +211,22 @@ export const Employee: ModelClass<'employees', typeof employeeOptions> = Model(
   'employees',
   employeeOptions,
 )
+
+const postOptions = {} as const
+const vaultOptions = {} as const
+const auditOptions = {} as const
+
+/** Snapshot-only: every framework secret name as a varchar column, plus `label`. */
+export const Vault: ModelClass<'vault', typeof vaultOptions> = Model('vault', vaultOptions)
+
+/** Snapshot-only: an internal (framework bookkeeping) table. */
+export const AuditTrail: ModelClass<'audit_trail', typeof auditOptions> = Model(
+  'audit_trail',
+  auditOptions,
+)
+
+/** Posts: the lead's table (a `name` string, a `content` text, a unique `email`). */
+export const Post: ModelClass<'posts', typeof postOptions> = Model('posts', postOptions)
 
 /** The in-process engines every data test runs on. */
 export const ENGINES = ['sqlite', 'pglite'] as const
@@ -190,6 +309,7 @@ export async function openEngine(engine: EngineName): Promise<Connection> {
       "updated_at" TIMESTAMP(3) WITH TIME ZONE NULL
     )`)
     }
+    await createPosts(connection, engine === 'sqlite' ? 'sqlite' : 'postgres')
   })
   // biome-ignore lint/correctness/useHookAtTopLevel: the ORM's connection setter, not a React hook
   useConnection(connection)
@@ -206,6 +326,122 @@ export async function clearTables(connection: Connection): Promise<void> {
   await runWithoutTenant('test fixture: empty the tables', async () => {
     await connection.run(sql`DELETE FROM "invoices"`)
     await connection.run(sql`DELETE FROM "employees"`)
+    await connection.run(sql`DELETE FROM "posts"`)
+  })
+}
+
+/**
+ * Point the ORM at a server `connection` (MySQL or PostgreSQL) and create only the `posts` table
+ * there: what the integration suite needs to check string grouping on real servers.
+ *
+ * @example
+ * await openPostsOn(new Connection(await connectMysqlFamily({ uri })), 'mysql')
+ */
+export async function openPostsOn(connection: Connection, dialect: PostsDialect): Promise<void> {
+  registerSchema(snapshot)
+  configureOrm({ tenancy: { column: 'tenant_id' }, onUnsafeTenancy: () => undefined })
+  await runWithoutTenant('test fixture: create the posts table', () =>
+    createPosts(connection, dialect),
+  )
+  // biome-ignore lint/correctness/useHookAtTopLevel: the ORM's connection setter, not a React hook
+  useConnection(connection)
+}
+
+/** The SQL dialects the `posts` table is created on (in process and on real servers). */
+export type PostsDialect = 'sqlite' | 'postgres' | 'mysql'
+
+/**
+ * Create the `posts` table on `dialect`, as its migration would (call inside a declared
+ * no-tenant scope: the statement guard refuses DDL on a tenant table otherwise).
+ *
+ * @example
+ * await runWithoutTenant('fixture', () => createPosts(connection, 'mysql'))
+ */
+export async function createPosts(connection: Connection, dialect: PostsDialect): Promise<void> {
+  if (dialect === 'sqlite') {
+    await connection.run(sql`CREATE TABLE "posts" (
+      "id" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+      "tenant_id" CHAR(36) NOT NULL,
+      "name" VARCHAR(255) NULL,
+      "content" TEXT NULL,
+      "email" VARCHAR(255) NOT NULL,
+      "code" VARCHAR(40) NOT NULL,
+      "views" INTEGER NOT NULL DEFAULT 0,
+      "score" INTEGER NULL,
+      "published" INTEGER NOT NULL DEFAULT 0,
+      "created_at" TEXT NULL,
+      "updated_at" TEXT NULL
+    )`)
+    await connection.run(sql`CREATE UNIQUE INDEX "posts_email_unique" ON "posts" ("email")`)
+    await connection.run(
+      sql`CREATE UNIQUE INDEX "posts_tenant_id_code_unique" ON "posts" ("tenant_id", "code")`,
+    )
+  } else if (dialect === 'postgres') {
+    await connection.run(sql`CREATE TABLE "posts" (
+      "id" BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+      "tenant_id" UUID NOT NULL,
+      "name" VARCHAR(255) NULL,
+      "content" TEXT NULL,
+      "email" VARCHAR(255) NOT NULL,
+      "code" VARCHAR(40) NOT NULL,
+      "views" INTEGER NOT NULL DEFAULT 0,
+      "score" INTEGER NULL,
+      "published" BOOLEAN NOT NULL DEFAULT FALSE,
+      "created_at" TIMESTAMP(3) WITH TIME ZONE NULL,
+      "updated_at" TIMESTAMP(3) WITH TIME ZONE NULL,
+      CONSTRAINT "posts_email_unique" UNIQUE ("email"),
+      CONSTRAINT "posts_tenant_id_code_unique" UNIQUE ("tenant_id", "code")
+    )`)
+  } else {
+    await connection.run(sql`CREATE TABLE \`posts\` (
+      \`id\` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      \`tenant_id\` CHAR(36) NOT NULL,
+      \`name\` VARCHAR(255) NULL,
+      \`content\` TEXT NULL,
+      \`email\` VARCHAR(255) NOT NULL,
+      \`code\` VARCHAR(40) NOT NULL,
+      \`views\` INT NOT NULL DEFAULT 0,
+      \`score\` INT NULL,
+      \`published\` TINYINT(1) NOT NULL DEFAULT 0,
+      \`created_at\` DATETIME(3) NULL,
+      \`updated_at\` DATETIME(3) NULL,
+      UNIQUE KEY \`posts_email_unique\` (\`email\`),
+      UNIQUE KEY \`posts_tenant_id_code_unique\` (\`tenant_id\`, \`code\`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`)
+  }
+}
+
+/** Fields a post row may be seeded with (`email` and `code` default to unique values). */
+export interface PostSeed {
+  readonly name?: string | null
+  readonly content?: string | null
+  readonly email?: string
+  readonly code?: string
+  readonly views?: number
+  readonly score?: number | null
+  readonly published?: boolean
+}
+
+let postSerial = 0
+
+/**
+ * Create posts as `tenantId`.
+ *
+ * @example
+ * await seedPosts(TENANT_A, [{ name: 'Ada', views: 3 }])
+ */
+export async function seedPosts(tenantId: string, rows: readonly PostSeed[]): Promise<void> {
+  await runWithTenant(tenantId, async () => {
+    for (const row of rows) {
+      postSerial += 1
+      await Post.forceCreate({
+        email: `author-${postSerial}@example.test`,
+        code: `p-${postSerial}`,
+        views: 0,
+        published: false,
+        ...row,
+      })
+    }
   })
 }
 

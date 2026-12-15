@@ -1,5 +1,48 @@
 # NEXT.md: `v2/charts`
 
+## 2026-12-15: 0.1.2 string groups + invalid metrics isolated (`fix/0.1.2-category-strings`)
+
+The lead's report: `defineMetric({ name: 'posts.by_author', model: Post, aggregate: 'count',
+groupBy: { field: 'name' }, limit: 10 })` on posts (name string, content text, email string unique)
+failed the whole boot ("Usable: created_at, updated_at").
+
+- **Done:**
+  - string (varchar) columns are open categories (`columns.ts` `isOpenCategory`): groupBy only, top
+    `limit` (1–50, default 10, `?limit=`) by value, `__other__`, `__none__`; unique string columns
+    (single or with the tenant column, read from `Model.metadata()`) refused with the reason; text,
+    hidden, secret, id, tenant refused as before; not a split or filter; text spelling a reserved
+    key goes to `__other__`;
+  - privacy: ranked (string and relation) groups below k are folded into `__other__` before the
+    top N (whole class; relation ids were named with a hidden value before);
+  - an invalid metric (or duplicate names) is switched off at boot (provider `usableMetrics`): like
+    an unknown name, not in the manifest, logged `charts.metric_invalid` with `definedAt`
+    (captured stack in `defineMetric`), framed stderr report in `APP_ENV=local`
+    (`src/server/report.ts`, in `strutvane.allowConsole`); handler isolates lazy failures too;
+    a non-definition failure no longer takes the manifest down;
+  - shape errors still throw in `defineMetric` (decision: like a type error, can't drift);
+  - tests: `test/server/strings.test.ts` (sqlite + pglite), `test/server/isolation.test.ts`,
+    provider isolation tests; `test:integration` (new) runs `test/integration/string-groups.test.ts`
+    on MySQL 8.4 and PostgreSQL 18.7 containers (prefix `CHARTS_IT_PREFIX`, default `sv-charts-it`);
+  - README (Grouping, When a metric is wrong, privacy), changeset (patch → 0.1.2).
+- **Review follow-up (same branch):** column rules now also drop every column the framework's
+  metadata marks hidden (plus a wider local secret-name list, `digest` included; parity test over
+  the framework's sensitive names/suffixes), internal tables refused, string groups need the
+  model's own permission, privacy folding in the suppression unit (values for sum/avg, per split
+  cell) and key order for named groups, `meta.openKeys` / manifest `openGroupBy` (optional),
+  failure cache per schema in the handler, total-order `compareKeys`. Tests:
+  `test/server/hardening.test.ts`, integration NULL scores under privacy.
+- **Second review follow-up (same branch):** `__other__` of a ranked group is always hidden on a
+  privacy metric (`suppressSmallGroups` `alwaysHide`, then complementary suppression); any check
+  failure answers like an unknown name, logged once per schema (`charts.metric_failed` for a
+  non-definition failure); field rules always intersect with the model table's own rules;
+  manifest requests count against the rate limit; `resolveMetric` cache keyed by schema token;
+  result cache format version 2; relation keys that are not whole numbers/UUIDs set `openKeys`
+  (`hasOpenKeys`; the ORM's integer cast makes a text foreign id a 500 today). README "Limits that
+  remain": rows a user adds. Tests in `test/server/hardening.test.ts`.
+- **Results:** see the PR body (gate numbers, integration).
+- **Not done:** dashboards has the same boot-crash behaviour for widgets (reported, not changed).
+- **How to verify:** `npm ci`, `npm run ci`, `npm run test:integration` (Docker).
+
 ## 2026-12-13: 0.1.1 acceptance fix (`fix/acceptance-1213`, N-08)
 
 - Enumeration fixed in charts: a metric the caller may not view (no `viewAny`, unreadable fields,

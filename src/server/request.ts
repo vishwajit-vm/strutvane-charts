@@ -38,7 +38,7 @@ import {
 } from '../shared/calendar.ts'
 import { CHART_FILTER_OPERATORS, type ChartFilterOperator } from '../shared/contract.ts'
 import type { MessageCatalog } from '../shared/messages.ts'
-import type { ChartColumn } from './columns.ts'
+import { type ChartColumn, isOpenCategory } from './columns.ts'
 import { MAX_LIMIT, type ResolvedGroup, type ResolvedMetric } from './metric.ts'
 import { ChartsProblem, issue } from './problems.ts'
 
@@ -212,7 +212,7 @@ export function planRequest(
   const limitParam = single.get('limit')
   let limit = metric.limit
   if (limitParam !== undefined) {
-    if (group?.kind !== 'relation') add('limit', 'charts.issue.limit_not_allowed')
+    if (!isRanked(group)) add('limit', 'charts.issue.limit_not_allowed')
     else if (
       !/^\d{1,2}$/.test(limitParam) ||
       Number(limitParam) < 1 ||
@@ -250,6 +250,17 @@ export function planRequest(
 
   if (issues.length > 0) throw new ChartsProblem('validation_failed', issues)
   return { metric, group, interval, rangeColumn, range, limit, filters }
+}
+
+/**
+ * Does `group` show a top N (and so take `limit`)? Groups whose values come from the rows do:
+ * foreign ids and string columns. Dates and declared categories show every bucket or value.
+ *
+ * @example
+ * isRanked(plan.group) // true for groupBy: 'customer_id' or 'name'
+ */
+export function isRanked(group: ResolvedGroup | undefined): boolean {
+  return group !== undefined && (group.kind === 'relation' || isOpenCategory(group.column))
 }
 
 /**

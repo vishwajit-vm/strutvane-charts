@@ -21,16 +21,34 @@
  * 1. {@link defineMetric}, at import: the shape (names, functions, numbers), so typos fail at once.
  * 2. {@link resolveMetric}, at boot (the provider calls it for every metric) or on first use:
  *    every field against the model's chart columns (`columns.ts`). A failure is a
- *    {@link ChartsDefinitionError}, which fails the boot: a misconfigured chart never half-works.
+ *    {@link ChartsDefinitionError}. The provider switches **that metric** off (it answers like an
+ *    unknown name and is left out of the manifest) and reports it, loudly in `APP_ENV=local`; the
+ *    app and every other metric keep working. A misconfigured chart never half-works, and it never
+ *    takes the app down: a migration that drops or changes a column must not stop the app from
+ *    booting because a chart used it.
+ *
+ * Why the two steps differ: a shape mistake is in the code and shows on the very first run (or
+ * test), the way a type error does, so it throws at import. A column mistake depends on the
+ * database schema, which changes under the code with every migration, so it is isolated instead.
  *
  * @module
  */
 
+import { isAbsolute, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { ModelBase } from '@strutvane/framework/database'
 import { type Interval, isInterval, type RelativeRange } from '../shared/calendar.ts'
 import { type AggregateFn, type GroupKind, isValidName } from '../shared/contract.ts'
 import { ChartsDefinitionError } from '../shared/widgets.ts'
-import { asModel, type ChartColumn, type ChartModel, chartColumns } from './columns.ts'
+import {
+  asModel,
+  type ChartColumn,
+  type ChartModel,
+  chartColumns,
+  isInternalModel,
+  isOpenCategory,
+  uniqueColumns,
+} from './columns.ts'
 
 /**
  * What to aggregate: `'count'` (rows), or a function over a numeric field.
@@ -44,6 +62,11 @@ export type MetricAggregate =
 
 /**
  * One way to group: a field name, or a date field with its default interval.
+ *
+ * A field can be a date or timestamp (time buckets), an enum or boolean (every declared value),
+ * a foreign id (the top N related records) or a string column (the top N values, e.g. names or
+ * cities). A string column with a unique index can't be a group: every group would be one
+ * record.
  *
  * @example
  * const monthly: GroupOption = { field: 'issued_on', interval: 'month' }
@@ -86,7 +109,10 @@ export interface MetricDefinition {
    * with `?groupBy=`. Omit for a single number.
    */
   readonly groupBy?: GroupOption | readonly GroupOption[]
-  /** A second dimension (stacked or grouped bars): an enum or boolean field. */
+  /**
+   * A second dimension (stacked or grouped bars): an enum or boolean field. Not a string column:
+   * a series needs a known set of values.
+   */
   readonly splitBy?: string
   /**
    * The date field that `from`/`to` limit (when not grouping by a date). Default: `created_at`
@@ -97,9 +123,16 @@ export interface MetricDefinition {
   readonly range?: RelativeRange
   /** Intervals a request may choose for date groups. Default: day, week and month. */
   readonly intervals?: readonly Interval[]
-  /** Fields a request may filter on (`filter[field][op]=value`). Default: none. */
+  /**
+   * Fields a request may filter on (`filter[field][op]=value`): numbers, dates, enums, booleans
+   * and foreign ids (not string columns). Default: none.
+   */
   readonly filterable?: readonly string[]
-  /** Top N for relation groups (1–50). Default 10. */
+  /**
+   * Top N for groups whose values come from the rows: foreign ids and string columns (1–50).
+   * The rest are folded into one "other" group (`__other__`). Default 10; a request may pick
+   * another with `?limit=` (not on a privacy metric).
+   */
   readonly limit?: number
   /** Hide small groups. Default: off. */
   readonly privacy?: MetricPrivacy | false
@@ -220,51 +253,170 @@ export function defineMetric(definition: MetricDefinition): Metric {
         `${where}: a metric with privacy takes one groupBy option: two groupings of the same people can be compared to single one out. Make a separate metric per grouping.`,
       )
   }
-  return Object.freeze({ definition: Object.freeze({ ...definition }), name: definition.name })
+  const metric: Metric = Object.freeze({
+    definition: Object.freeze({ ...definition }),
+    name: definition.name,
+  })
+  const source = callerLocation()
+  if (source !== undefined) definedAt.set(metric, source)
+  return metric
 }
 
-const resolvedCache = new WeakMap<Metric, ResolvedMetric>()
+const resolvedCache = new WeakMap<
+  Metric,
+  { readonly schema: object; readonly resolved: ResolvedMetric }
+>()
+
+/** Stands for "no schema for this model yet" in schema-keyed caches. */
+const NO_SCHEMA: object = Object.freeze({})
 
 /**
- * Check a metric against its model and return the resolved form (cached per metric). Call it
+ * A token that changes whenever the registered schema of the metric's model does (the framework
+ * derives a model's table info once per registered snapshot), or a fixed token while the table
+ * is unknown. Caches of checked metrics are keyed by it, so watch mode re-checks after a
+ * migration.
+ *
+ * @example
+ * schemaToken(revenue) === schemaToken(revenue) // true until registerSchema() runs again
+ */
+export function schemaToken(metric: Metric): object {
+  try {
+    return asModel(metric.definition.model).info()
+  } catch {
+    return NO_SCHEMA
+  }
+}
+const definedAt = new WeakMap<Metric, string>()
+
+/**
+ * Where a metric was defined (`app/charts/metrics.ts:12:27`), for boot reports, or `undefined`
+ * when the runtime gave no stack (`Error.stackTraceLimit = 0`).
+ *
+ * @example
+ * metricSource(revenue) // 'app/charts/metrics.ts:4:24'
+ */
+export function metricSource(metric: Metric): string | undefined {
+  return definedAt.get(metric)
+}
+
+/**
+ * The caller of {@link defineMetric} as `file:line:column`, relative to the working directory
+ * when inside it. Read from a captured stack (V8), never from user input.
+ */
+function callerLocation(): string | undefined {
+  const holder: { stack?: string } = {}
+  Error.captureStackTrace(holder, defineMetric)
+  const frame = holder.stack?.split('\n')[1]?.trim()
+  if (frame === undefined) return undefined
+  const match = /\(?((?:file:\/\/|\/|[A-Za-z]:[\\/])[^()]*?):(\d+):(\d+)\)?$/.exec(frame)
+  if (match === null) return undefined
+  const [, raw = '', line = '', column = ''] = match
+  let file = raw
+  try {
+    if (raw.startsWith('file://')) file = fileURLToPath(raw)
+  } catch {
+    return undefined
+  }
+  const inside = relative(process.cwd(), file)
+  const shown = inside === '' || inside.startsWith('..') || isAbsolute(inside) ? file : inside
+  return `${shown.replaceAll('\\', '/')}:${line}:${column}`
+}
+
+/**
+ * Check a metric against its model and return the resolved form (cached per metric and
+ * registered schema, see {@link schemaToken}). Call it
  * after the schema snapshot is registered (the provider does, at boot).
  *
- * @throws ChartsDefinitionError when a field is unknown or can't play its role; the message lists
- *   only the usable columns (never hidden or secret ones).
+ * @throws ChartsDefinitionError when a field is unknown or can't play its role (a string column
+ *   anywhere but groupBy, a unique string column as a group); the message says why and lists only
+ *   the usable columns (never hidden or secret ones). The provider switches such a metric off
+ *   instead of failing the boot.
  *
  * @example
  * const resolved = resolveMetric(revenue)
  * resolved.field?.name // 'total'
  */
 export function resolveMetric(metric: Metric): ResolvedMetric {
+  const schema = schemaToken(metric)
   const cached = resolvedCache.get(metric)
-  if (cached !== undefined) return cached
+  if (cached !== undefined && cached.schema === schema) return cached.resolved
   const definition = metric.definition
   const where = `Metric "${metric.name}"`
   const model = asModel(definition.model)
+  if (isInternalModel(model))
+    fail(
+      `${where}: ${model.table} is an internal table (framework or identity bookkeeping, such as sessions or tokens). Charts never read internal tables: chart an app table instead.`,
+    )
   const columns = chartColumns(model)
-  const pick = (field: string, roles: readonly string[], what: string): ChartColumn => {
+  let unique: ReadonlySet<string> | undefined
+  /** A string column with a unique index: one group per record. Read lazily (metadata). */
+  const isUnique = (c: ChartColumn): boolean => {
+    if (!isOpenCategory(c)) return false
+    if (unique === undefined) unique = uniqueColumns(model)
+    return unique.has(c.name)
+  }
+  /**
+   * The column `field` names, when it can play the role; otherwise a definition error that says
+   * why and lists the columns that can (never hidden or secret ones). `open` admits string
+   * categories (groupBy only), except unique ones.
+   */
+  const pick = (
+    field: string,
+    roles: readonly string[],
+    what: string,
+    open: boolean,
+    kinds: string,
+  ): ChartColumn => {
+    const fits = (c: ChartColumn): boolean =>
+      roles.includes(c.role) && (open ? !isUnique(c) : !isOpenCategory(c))
     const column = columns.get(field)
-    if (column === undefined || !roles.includes(column.role)) {
-      const allowed = [...columns.values()].filter((c) => roles.includes(c.role)).map((c) => c.name)
+    if (column !== undefined && fits(column)) return column
+    const allowed = [...columns.values()].filter(fits).map((c) => c.name)
+    const usable = allowed.length > 0 ? `Usable: ${allowed.join(', ')}.` : 'This table has none.'
+    if (column !== undefined && open && isUnique(column))
       fail(
-        `${where}: ${what} "${field}" is not a usable ${roles.join(' or ')} column of ${model.table}. ` +
-          (allowed.length > 0 ? `Usable: ${allowed.join(', ')}.` : 'This table has none.') +
-          ' Hidden, secret, id and tenant columns are never usable.',
+        `${where}: ${what} "${field}" is unique in ${model.table}, so every group would be one record: a list, not a chart. ` +
+          `Group by a column whose values repeat (a status, a category, a city, a related record), or show the records in a list. ${usable}`,
       )
-    }
-    return column
+    const why =
+      column !== undefined && isOpenCategory(column) && roles.includes('category')
+        ? ' A string column has no fixed set of values, so it can only be a groupBy.'
+        : ''
+    fail(
+      `${where}: ${what} "${field}" is not a usable ${kinds} column of ${model.table}.${why} ${usable}` +
+        ' Hidden, secret, id, tenant and long-text columns are never usable.',
+    )
   }
   const agg = definition.aggregate
-  const field = agg === 'count' ? undefined : pick(agg.field, ['numeric'], `aggregate.field`)
+  const field =
+    agg === 'count'
+      ? undefined
+      : pick(agg.field, ['numeric'], 'aggregate.field', false, 'number (integer, decimal, double)')
   const groups: ResolvedGroup[] = groupOptions(definition).map((option) => {
-    const column = pick(option.field, ['date', 'category', 'relation'], 'groupBy')
+    const column = pick(
+      option.field,
+      ['date', 'category', 'relation'],
+      'groupBy',
+      true,
+      'date, enum, boolean, string or foreign id',
+    )
     const kind =
       column.role === 'date' ? 'date' : column.role === 'category' ? 'category' : 'relation'
     if (kind !== 'date' && option.interval !== undefined)
       fail(`${where}: groupBy "${option.field}" is not a date, so it takes no interval.`)
     return { column, kind, interval: kind === 'date' ? (option.interval ?? 'month') : undefined }
   })
+  // A string group shows stored values, and the field rules that decide whether the actor may
+  // read them are looked up for the metric's permission resource: it must be the model's own.
+  const textGroup = groups.find((group) => isOpenCategory(group.column))
+  if (
+    textGroup !== undefined &&
+    definition.permission !== undefined &&
+    definition.permission !== model.table
+  )
+    fail(
+      `${where}: a metric grouped by a string column ("${textGroup.column.name}") must use its model's own permission ("${model.table}"), because it shows the stored values and their field rules belong to that resource. Remove permission, or set it to "${model.table}".`,
+    )
   const fieldsSeen = new Set<string>()
   for (const group of groups) {
     if (fieldsSeen.has(group.column.name))
@@ -272,7 +424,9 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
     fieldsSeen.add(group.column.name)
   }
   const splitBy =
-    definition.splitBy === undefined ? undefined : pick(definition.splitBy, ['category'], 'splitBy')
+    definition.splitBy === undefined
+      ? undefined
+      : pick(definition.splitBy, ['category'], 'splitBy', false, 'enum or boolean')
   if (splitBy !== undefined && groups.some((group) => group.column.name === splitBy.name))
     fail(
       `${where}: splitBy "${splitBy.name}" is also a groupBy option; split by a different field.`,
@@ -281,7 +435,7 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
     definition.dateField === false
       ? undefined
       : typeof definition.dateField === 'string'
-        ? pick(definition.dateField, ['date'], 'dateField')
+        ? pick(definition.dateField, ['date'], 'dateField', false, 'date or timestamp')
         : columns.get('created_at')?.role === 'date'
           ? columns.get('created_at')
           : undefined
@@ -289,7 +443,13 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
   for (const name of definition.filterable ?? [])
     filterable.set(
       name,
-      pick(name, ['numeric', 'date', 'category', 'relation'], 'filterable field'),
+      pick(
+        name,
+        ['numeric', 'date', 'category', 'relation'],
+        'filterable field',
+        false,
+        'number, date, enum, boolean or foreign id',
+      ),
     )
   const intervals = definition.intervals ?? DEFAULT_INTERVALS
   const dateGroup = groups.find((group) => group.kind === 'date')
@@ -329,7 +489,7 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
         : definition.privacy.minGroupSize,
     cacheTtl: definition.cacheTtl,
   })
-  resolvedCache.set(metric, resolved)
+  resolvedCache.set(metric, { schema, resolved })
   return resolved
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/charts",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "KPI cards and chart widgets for Strutvane admin screens: named metrics aggregated on the server through the framework's query builder (tenant- and policy-scoped, small groups suppressed), drawn as accessible, token-themed SVG charts.",
   "keywords": [
     "strutvane",
@@ -63,6 +63,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "build": "tsdown",
     "ci": "biome check . && tsc --noEmit && vitest run --coverage && tsdown",
     "changeset": "changeset",
@@ -88,11 +89,14 @@
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.10",
     "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@vitest/coverage-v8": "5.1.0",
     "axe-core": "4.14.0",
     "jsdom": "31.0.1",
+    "mysql2": "3.24.6",
+    "pg": "8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tsdown": "0.23.7",
@@ -119,6 +123,9 @@
     ],
     "compat": "^0.4.0 || ^0.5.0",
     "installer": "./dist/installer.mjs",
+    "allowConsole": [
+      "src/server/report.ts"
+    ],
     "docs": "https://github.com/vishwajit-vm/strutvane-charts#readme"
   },
   "allowScripts": {

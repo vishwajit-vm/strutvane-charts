@@ -29,9 +29,17 @@
  * - **No `config/charts.ts`:** the defaults (enabled, `/api/_charts`, a 60-second cache when the
  *   app has a cache store, 20,000 rows, 60 requests per actor per minute, 4 computations at once).
  * - **An invalid setting:** the boot fails naming it; a typo must never silently change limits.
- * - **A metric that names an unusable column:** the boot fails with the column list
- *   (`ChartsDefinitionError`), when the schema is already registered; otherwise the first request
- *   for that metric answers 500 and logs why.
+ * - **A metric that doesn't fit its model** (an unusable or missing column, a unique column as a
+ *   group, two metrics with one name): **that metric is switched off and the app boots.** It
+ *   answers exactly like an unknown name (401 signed out, 404 signed in) and is left out of the
+ *   manifest; every other metric keeps working. The reason is logged as `charts.metric_invalid`
+ *   (error level) with the file and line the metric was defined at, and in `APP_ENV=local` it is
+ *   also printed to the terminal, framed, with how to fix it. Why not fail the boot: columns
+ *   change with every migration, so a chart must never be able to take a whole app down (the
+ *   0.1.1 behaviour). Mistakes in a metric's *shape* (a bad name, `limit: 100`) still throw where
+ *   `defineMetric` is called, like a type error, because they show on the very first run.
+ * - **A metric whose model's schema isn't registered yet** (some test setups): checked on its
+ *   first request instead.
  *
  * @module
  */
@@ -57,7 +65,8 @@ import { DEFAULT_MAX_ROWS } from './server/engine.ts'
 import { type ChartsHandler, createChartsHandler, DEFAULT_CACHE_TTL } from './server/handler.ts'
 import { DEFAULT_MAX_CONCURRENT, DEFAULT_RATE_LIMIT } from './server/limiter.ts'
 import { isLocalRequest } from './server/loopback.ts'
-import { type Metric, resolveMetric } from './server/metric.ts'
+import { type Metric, metricSource, resolveMetric } from './server/metric.ts'
+import { printBootReport } from './server/report.ts'
 import { DEFAULT_BASE_PATH } from './shared/contract.ts'
 import { ChartsDefinitionError } from './shared/widgets.ts'
 
@@ -88,7 +97,7 @@ export interface ChartsConfig {
   readonly cacheStore?: string
   /** The most rows one grouped metric may read. Default 20,000. */
   readonly maxRows?: number
-  /** Chart requests per actor per minute, or `false` for no limit. Default 60. */
+  /** Chart and manifest requests per actor per minute, or `false` for no limit. Default 60. */
   readonly rateLimit?: number | false
   /** Chart computations running at once in this process. Default 4. */
   readonly maxConcurrent?: number
@@ -128,11 +137,14 @@ export function createChartsProvider(options: ChartsProviderOptions = {}): Provi
       const logger = app.container.has(LoggerToken)
         ? app.make(LoggerToken).child({ component: 'charts' })
         : undefined
-      const metrics =
+      const env = options.env ?? process.env
+      const metrics = usableMetrics(
         options.metrics ??
-        (app.container.has(ChartsMetricsToken) ? app.make(ChartsMetricsToken) : [])
-      checkMetrics(metrics, logger)
-      const access = permissionsFor(app, options.env ?? process.env, logger)
+          (app.container.has(ChartsMetricsToken) ? app.make(ChartsMetricsToken) : []),
+        logger,
+        env['APP_ENV'] === 'local',
+      )
+      const access = permissionsFor(app, env, logger)
       const cache = cacheFor(app, cfg)
       const build = (permissions: PermissionProvider): ChartsHandler =>
         createChartsHandler({
@@ -175,21 +187,83 @@ export function createChartsProvider(options: ChartsProviderOptions = {}): Provi
 }
 
 /**
- * Resolve every metric now, so a misconfigured one fails the boot. A metric whose model's schema
- * isn't registered yet (some test setups) is checked on its first request instead.
+ * The metrics to serve: every metric checked against its model now, and the invalid ones left
+ * out (fail closed for that metric only) and reported (see the module docs). Metrics sharing a
+ * name are all left out: which one was meant can't be known. A metric whose model's schema isn't
+ * registered yet (some test setups) is kept and checked on its first request instead.
  */
-function checkMetrics(metrics: readonly Metric[], logger: Logger | undefined): void {
+function usableMetrics(
+  metrics: readonly Metric[],
+  logger: Logger | undefined,
+  local: boolean,
+): Metric[] {
+  const named = new Map<string, number>()
+  for (const metric of metrics) named.set(metric.name, (named.get(metric.name) ?? 0) + 1)
+  const usable: Metric[] = []
+  const duplicatesReported = new Set<string>()
   for (const metric of metrics) {
+    if ((named.get(metric.name) ?? 0) > 1) {
+      if (!duplicatesReported.has(metric.name)) {
+        duplicatesReported.add(metric.name)
+        reportInvalid(
+          metric,
+          `${named.get(metric.name)} metrics are named "${metric.name}". Names must be unique: rename all but one.`,
+          logger,
+          local,
+        )
+      }
+      continue
+    }
     try {
       resolveMetric(metric)
     } catch (error) {
-      if (error instanceof ChartsDefinitionError) throw error
+      if (error instanceof ChartsDefinitionError) {
+        reportInvalid(metric, error.message, logger, local)
+        continue
+      }
       logger?.debug('charts.metric_check_deferred', {
         metric: metric.name,
         reason: error instanceof Error ? error.message : String(error),
       })
     }
+    usable.push(metric)
   }
+  return usable
+}
+
+/** Log an invalid metric (error level), and in local development also print it, framed. */
+function reportInvalid(
+  metric: Metric,
+  problem: string,
+  logger: Logger | undefined,
+  local: boolean,
+): void {
+  const source = metricSource(metric)
+  logger?.error('charts.metric_invalid', {
+    metric: metric.name,
+    definedAt: source ?? null,
+    error: problem,
+    effect: SWITCHED_OFF,
+  })
+  if (local) printBootReport(invalidMetricReport(metric.name, problem, source))
+}
+
+const SWITCHED_OFF =
+  'This metric is switched off: it answers 404 (401 signed out) and is left out of the manifest. The app and every other metric keep working.'
+
+/**
+ * The lines of the local-development report for an invalid metric: what is wrong, where the
+ * metric is defined, the effect, and how to fix it.
+ */
+function invalidMetricReport(name: string, problem: string, source: string | undefined): string[] {
+  return [
+    `@strutvane/charts: metric "${name}" is invalid and has been switched off.`,
+    '',
+    `  Problem:    ${problem}`,
+    `  Defined at: ${source ?? 'app/charts/metrics.ts (or wherever the metric is defined)'}`,
+    `  Effect:     ${SWITCHED_OFF}`,
+    '  Fix:        change the metric as the problem says (or remove it), then restart the app.',
+  ]
 }
 
 /**

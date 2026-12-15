@@ -24,9 +24,17 @@
  *    `maxConcurrent` at once per process (more → 429); results are cached for `cacheTtl` seconds
  *    when a cache is given (default {@link DEFAULT_CACHE_TTL}).
  *
- * Failures: a tenant table queried without a tenant is a 403; a broken policy, an unscopable table
- * or a misconfigured metric is a generic 500 (details go to the logger, never to the client);
- * a cache that fails is a miss. Results are `Cache-Control: private, no-store`.
+ * Failures: a tenant table queried without a tenant is a 403; a broken policy or an unscopable
+ * table is a generic 500 (details go to the logger, never to the client); a cache that fails is a
+ * miss. Results are `Cache-Control: private, no-store`.
+ *
+ * **One bad metric never breaks the others.** A metric whose fields don't fit its model (a
+ * {@link ChartsDefinitionError}, e.g. after a migration dropped a column) is switched off: it
+ * answers exactly like an unknown name (401/404, so it can't be told apart) and is left out of the
+ * manifest, and the reason is logged once (`charts.metric_invalid`, with where it was defined).
+ * A metric that can't be checked for another reason (its table is missing after a migration)
+ * is switched off the same way, logged once as `charts.metric_failed`: a 500 would tell a real
+ * name from a typo. Every other metric keeps answering.
  *
  * @module
  */
@@ -40,6 +48,7 @@ import {
   type MetricResult,
 } from '../shared/contract.ts'
 import type { MessageCatalog } from '../shared/messages.ts'
+import { ChartsDefinitionError } from '../shared/widgets.ts'
 import {
   type ChartsCache,
   cacheGeneration,
@@ -47,6 +56,7 @@ import {
   isMetricResult,
   normaliseParams,
 } from './cache.ts'
+import { isOpenCategory } from './columns.ts'
 import { computeMetric, DEFAULT_MAX_ROWS } from './engine.ts'
 import { fieldsKey, narrowMetric, readableFields } from './fields.ts'
 import {
@@ -56,7 +66,13 @@ import {
   DEFAULT_RATE_LIMIT,
   type RateLimit,
 } from './limiter.ts'
-import { type Metric, type ResolvedMetric, resolveMetric } from './metric.ts'
+import {
+  type Metric,
+  metricSource,
+  type ResolvedMetric,
+  resolveMetric,
+  schemaToken,
+} from './metric.ts'
 import { ChartsProblem, jsonResponse, problemResponse } from './problems.ts'
 import { planRequest } from './request.ts'
 
@@ -180,7 +196,15 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
     const decision = await options.permissions.can(actor, permission, { type: metric.permission })
     const filter = await options.permissions.filterFor(actor, permission, metric.permission)
     if (!decision.allowed && (filter.op === 'false' || actor === null)) throw hiddenProblem(actor)
-    const readable = await readableFields(options.permissions, actor, metric.permission)
+    // Field rules belong to the table whose values are shown: with a `permission` naming another
+    // resource, the fields must be readable under both (that resource only decides viewAny and
+    // the row filter).
+    const readable = intersect(
+      await readableFields(options.permissions, actor, metric.permission),
+      metric.permission === metric.model.table
+        ? undefined
+        : await readableFields(options.permissions, actor, metric.model.table),
+    )
     const view = narrowMetric(metric, readable)
     if (view === undefined) throw hiddenProblem(actor)
     return { filter, view, fields: fieldsKey(readable) }
@@ -205,11 +229,46 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
     }
   }
 
-  const resolve = (metric: Metric): ResolvedMetric => {
+  /**
+   * The failure of each metric that couldn't be checked, with the schema it failed on. Until the
+   * schema changes, a request answers from here without re-checking or logging again, so a broken
+   * metric costs no more per request than an unknown name. Both kinds of failure are cached: a
+   * check reads only the model and the registered schema, so it fails the same way until the
+   * schema changes.
+   */
+  const failures = new WeakMap<Metric, { readonly schema: object }>()
+
+  /**
+   * The metric checked against its model. A metric that fails its check, for any reason, is
+   * switched off: it answers exactly like an unknown name (the {@link hiddenProblem} for
+   * `actor`, so a 500 can't tell a real name from a typo), and the reason is logged once per
+   * schema: `charts.metric_invalid` for a definition mistake, `charts.metric_failed` otherwise.
+   * Re-checked when the schema changes (watch mode), so a fixed metric heals without a restart.
+   */
+  const resolve = (metric: Metric, actor: Actor | null): ResolvedMetric => {
+    const schema = schemaToken(metric)
+    if (failures.get(metric)?.schema === schema) throw hiddenProblem(actor)
     try {
-      return resolveMetric(metric)
+      const resolved = resolveMetric(metric)
+      failures.delete(metric)
+      return resolved
     } catch (error) {
-      throw new ChartsProblem('internal_error', [], { cause: error })
+      failures.set(metric, { schema })
+      if (error instanceof ChartsDefinitionError)
+        logger?.error('charts.metric_invalid', {
+          metric: metric.name,
+          definedAt: metricSource(metric) ?? null,
+          error: error.message,
+          effect: 'This metric is switched off (404, not in the manifest) until it is fixed.',
+        })
+      else
+        logger?.error('charts.metric_failed', {
+          metric: metric.name,
+          error: describe(error),
+          effect:
+            'This metric is switched off (404, not in the manifest) until the schema changes.',
+        })
+      throw hiddenProblem(actor)
     }
   }
 
@@ -246,7 +305,7 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
   ): Promise<Response> => {
     const metric = metrics.get(name)
     if (metric === undefined) throw hiddenProblem(context.actor)
-    const resolved = resolve(metric)
+    const resolved = resolve(metric, context.actor)
     return asTenant(context.tenantId, async () => {
       const { filter, view, fields } = await authorize(resolved, context.actor)
       spend(context)
@@ -283,15 +342,26 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
   const manifest = async (context: ChartsRequestContext): Promise<ChartsManifest> => {
     const visible: MetricInfo[] = []
     for (const metric of metrics.values()) {
+      let resolved: ResolvedMetric
+      try {
+        resolved = resolve(metric, context.actor)
+      } catch {
+        // One metric that can't be checked must not take the whole manifest down: leave it out
+        // (`resolve` logged why, once).
+        continue
+      }
       let view: ResolvedMetric
       try {
-        view = (await authorize(resolve(metric), context.actor)).view
+        view = (await authorize(resolved, context.actor)).view
       } catch (error) {
         if (error instanceof ChartsProblem && error.code !== 'internal_error') continue
         throw error
       }
       // A privacy metric answers one fixed question per window: it offers no choices.
       const fixed = view.minGroupSize !== undefined
+      const openGroupBy = view.groups
+        .filter((group) => isOpenCategory(group.column))
+        .map((group) => group.column.name)
       visible.push({
         name: view.name,
         label: view.label,
@@ -301,6 +371,7 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
           !fixed && view.groups.some((group) => group.kind === 'date') ? view.intervals : [],
         groupByOptions: view.groups.map((group) => group.column.name),
         filterable: [...view.filterable.keys()],
+        ...(openGroupBy.length === 0 ? {} : { openGroupBy }),
       })
     }
     return { version: 1, metrics: visible }
@@ -323,7 +394,11 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
           if (request.method !== 'GET' && request.method !== 'HEAD')
             throw new ChartsProblem('method_not_allowed')
           return jsonResponse(
-            await asTenant(context.tenantId, () => manifest(context)),
+            await asTenant(context.tenantId, () => {
+              // A manifest checks every metric: it counts against the request budget too.
+              spend(context)
+              return manifest(context)
+            }),
             request.method === 'HEAD',
           )
         }
@@ -339,6 +414,16 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
       }
     },
   }
+}
+
+/** The fields readable under both rules; `undefined` (no rule) restricts nothing. */
+function intersect(
+  a: ReadonlySet<string> | undefined,
+  b: ReadonlySet<string> | undefined,
+): ReadonlySet<string> | undefined {
+  if (a === undefined) return b
+  if (b === undefined) return a
+  return new Set([...a].filter((name) => b.has(name)))
 }
 
 /** Run as the request's tenant, unless a tenant context is already active. */

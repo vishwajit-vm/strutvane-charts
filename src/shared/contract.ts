@@ -6,7 +6,7 @@
  *     ?from=2026-01-01&to=2026-12-31     optional range (UTC), from inclusive, to exclusive
  *     &interval=day|week|month           optional, one of the metric's intervals (date groups only)
  *     &groupBy=<field>                   optional, one of the metric's groupBy options
- *     &limit=1..50                       optional top N (category and relation groups)
+ *     &limit=1..50                       optional top N (relation and string-column groups)
  *     &filter[status][in]=paid,sent      optional, only on the metric's filterable fields
  * ```
  *
@@ -46,8 +46,14 @@ export const AGGREGATE_FNS: readonly AggregateFn[] = Object.freeze([
  * How group keys were produced, so the browser knows how to label them.
  * - `none`: one point, key {@link TOTAL_KEY};
  * - `date`: bucket starts, `YYYY-MM-DD`;
- * - `category`: enum values in declaration order, or `true`/`false`;
- * - `relation`: related record ids (top N), plus {@link OTHER_KEY}.
+ * - `category`: enum values in declaration order, or `true`/`false`; for a string column, the
+ *   stored values themselves (top N), plus {@link OTHER_KEY}. Such a result carries
+ *   `meta.openKeys: true`: its keys are **untrusted text** from the rows (anything a user could
+ *   type, `__proto__` included). Render them as text, never as HTML, and look them up with a
+ *   `Map` or `Object.hasOwn`, never as bare object properties;
+ * - `relation`: related record ids (top N), plus {@link OTHER_KEY}. Ids are usually whole
+ *   numbers or UUIDs; when any key is not (a foreign key to a table with a text key), the result
+ *   carries `meta.openKeys: true` too, and the same rules apply.
  *
  * @example
  * const kind: GroupKind = 'date'
@@ -56,7 +62,10 @@ export type GroupKind = 'none' | 'date' | 'category' | 'relation'
 
 /** The key of the single point of an ungrouped metric. */
 export const TOTAL_KEY = '__total__'
-/** The key that collects every group outside the top N. */
+/**
+ * The key that collects every group outside the top N (and, on a privacy metric, every ranked
+ * group too small to name).
+ */
 export const OTHER_KEY = '__other__'
 /** The key of rows whose group value is `NULL`. */
 export const NONE_KEY = '__none__'
@@ -159,8 +168,18 @@ export interface MetricMeta {
   /** Groups backed by fewer rows than this are hidden; `null` when privacy is off. */
   readonly minGroupSize: number | null
   readonly suppressedCells: number
-  /** `true` when groups beyond the top N were folded into {@link OTHER_KEY}. */
+  /**
+   * `true` when groups were folded into {@link OTHER_KEY}: beyond the top N, or (privacy) too
+   * small to name.
+   */
   readonly truncated: boolean
+  /**
+   * `true` when the group keys are values stored in the rows (a string column, or related ids
+   * that are not whole numbers or UUIDs): untrusted text, see {@link GroupKind}. Absent otherwise
+   * (declared values, dates, numeric or UUID ids). Optional so 0.1.0 and
+   * 0.1.1 results still match the type.
+   */
+  readonly openKeys?: true
 }
 
 /**
@@ -190,6 +209,12 @@ export interface MetricInfo {
   readonly intervals: readonly Interval[]
   readonly groupByOptions: readonly string[]
   readonly filterable: readonly string[]
+  /**
+   * The `groupByOptions` whose keys are always stored text (string columns): untrusted, see
+   * {@link GroupKind}. Absent when there are none. A relation grouping can also produce text
+   * keys; its result then says so with `meta.openKeys`.
+   */
+  readonly openGroupBy?: readonly string[]
 }
 
 /**

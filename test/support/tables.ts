@@ -58,6 +58,32 @@ export interface NewEmployee {
   hired_on: string
 }
 
+/** A row of `posts`. */
+export interface PostRow {
+  id: number
+  tenant_id: string
+  name: string | null
+  content: string | null
+  email: string
+  code: string
+  views: number
+  score: number | null
+  published: boolean
+  created_at: Date | null
+  updated_at: Date | null
+}
+
+/** What creating a post takes. */
+export interface NewPost {
+  name?: string | null
+  content?: string | null
+  email: string
+  code: string
+  views?: number
+  score?: number | null
+  published?: boolean
+}
+
 declare module '@strutvane/framework/database' {
   interface TableRegistry {
     invoices: { row: InvoiceRow; insert: NewInvoice; update: Partial<NewInvoice>; json: object }
@@ -65,6 +91,19 @@ declare module '@strutvane/framework/database' {
       row: EmployeeRow
       insert: NewEmployee
       update: Partial<NewEmployee>
+      json: object
+    }
+    posts: { row: PostRow; insert: NewPost; update: Partial<NewPost>; json: object }
+    vault: {
+      row: { id: number; label: string | null }
+      insert: object
+      update: object
+      json: object
+    }
+    audit_trail: {
+      row: { id: number; ip_address: string | null; action: string }
+      insert: object
+      update: object
       json: object
     }
   }
