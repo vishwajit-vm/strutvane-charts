@@ -55,6 +55,7 @@ import {
   isMetricResult,
   normaliseParams,
 } from './cache.ts'
+import { asModel, isOpenCategory } from './columns.ts'
 import { computeMetric, DEFAULT_MAX_ROWS } from './engine.ts'
 import { fieldsKey, narrowMetric, readableFields } from './fields.ts'
 import {
@@ -215,30 +216,46 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
 
   /** Metric names already reported as invalid, so a broken metric is logged once, not per request. */
   const reported = new Set<string>()
+  /**
+   * The last failure of each metric that couldn't be checked, with the schema it failed on. Until
+   * the schema changes, a request answers from here instead of re-checking: a broken metric costs
+   * no more per request than an unknown name, before any permission check or request budget.
+   */
+  const failures = new WeakMap<Metric, { readonly schema: object; readonly error: unknown }>()
 
   /**
    * The metric checked against its model. An invalid one is switched off: logged once and
-   * answered like an unknown name (the {@link hiddenProblem} for `actor`). Retried on every call,
-   * so a metric fixed by a schema change (watch mode re-registers it) heals without a restart.
+   * answered like an unknown name (the {@link hiddenProblem} for `actor`). Re-checked only when
+   * the schema changes (watch mode re-registers it), so a fixed metric heals without a restart.
    */
   const resolve = (metric: Metric, actor: Actor | null): ResolvedMetric => {
-    try {
-      return resolveMetric(metric)
-    } catch (error) {
-      if (error instanceof ChartsDefinitionError) {
-        if (!reported.has(metric.name)) {
-          reported.add(metric.name)
-          logger?.error('charts.metric_invalid', {
-            metric: metric.name,
-            definedAt: metricSource(metric) ?? null,
-            error: error.message,
-            effect: 'This metric is switched off (404, not in the manifest) until it is fixed.',
-          })
-        }
-        throw hiddenProblem(actor)
+    const schema = schemaOf(metric)
+    const known = failures.get(metric)
+    let error: unknown
+    if (known !== undefined && known.schema === schema) error = known.error
+    else {
+      try {
+        const resolved = resolveMetric(metric)
+        failures.delete(metric)
+        return resolved
+      } catch (caught) {
+        error = caught
+        failures.set(metric, { schema, error })
       }
-      throw new ChartsProblem('internal_error', [], { cause: error })
     }
+    if (error instanceof ChartsDefinitionError) {
+      if (!reported.has(metric.name)) {
+        reported.add(metric.name)
+        logger?.error('charts.metric_invalid', {
+          metric: metric.name,
+          definedAt: metricSource(metric) ?? null,
+          error: error.message,
+          effect: 'This metric is switched off (404, not in the manifest) until it is fixed.',
+        })
+      }
+      throw hiddenProblem(actor)
+    }
+    throw new ChartsProblem('internal_error', [], { cause: error })
   }
 
   const cached = async (
@@ -332,6 +349,9 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
       }
       // A privacy metric answers one fixed question per window: it offers no choices.
       const fixed = view.minGroupSize !== undefined
+      const openGroupBy = view.groups
+        .filter((group) => isOpenCategory(group.column))
+        .map((group) => group.column.name)
       visible.push({
         name: view.name,
         label: view.label,
@@ -341,6 +361,7 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
           !fixed && view.groups.some((group) => group.kind === 'date') ? view.intervals : [],
         groupByOptions: view.groups.map((group) => group.column.name),
         filterable: [...view.filterable.keys()],
+        ...(openGroupBy.length === 0 ? {} : { openGroupBy }),
       })
     }
     return { version: 1, metrics: visible }
@@ -378,6 +399,21 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
         return problemResponse(toProblem(error, logger, rest), catalog)
       }
     },
+  }
+}
+
+/** Stands for "no schema for this model yet" in the failure cache. */
+const NO_SCHEMA: object = Object.freeze({})
+
+/**
+ * A token that changes whenever the model's registered schema does: the framework derives its
+ * table info once per registered snapshot. {@link NO_SCHEMA} while the table is unknown.
+ */
+function schemaOf(metric: Metric): object {
+  try {
+    return asModel(metric.definition.model).info()
+  } catch {
+    return NO_SCHEMA
   }
 }
 

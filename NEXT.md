@@ -24,7 +24,14 @@ failed the whole boot ("Usable: created_at, updated_at").
     provider isolation tests; `test:integration` (new) runs `test/integration/string-groups.test.ts`
     on MySQL 8.4 and PostgreSQL 18.7 containers (prefix `CHARTS_IT_PREFIX`, default `sv-charts-it`);
   - README (Grouping, When a metric is wrong, privacy), changeset (patch → 0.1.2).
-- **Results:** see the PR body (gate numbers, integration 4/4).
+- **Review follow-up (same branch):** column rules now also drop every column the framework's
+  metadata marks hidden (plus a wider local secret-name list, `digest` included; parity test over
+  the framework's sensitive names/suffixes), internal tables refused, string groups need the
+  model's own permission, privacy folding in the suppression unit (values for sum/avg, per split
+  cell) and key order for named groups, `meta.openKeys` / manifest `openGroupBy` (optional),
+  failure cache per schema in the handler, total-order `compareKeys`. Tests:
+  `test/server/hardening.test.ts`, integration NULL scores under privacy.
+- **Results:** see the PR body (gate numbers, integration).
 - **Not done:** dashboards has the same boot-crash behaviour for widgets (reported, not changed).
 - **How to verify:** `npm ci`, `npm run ci`, `npm run test:integration` (Docker).
 

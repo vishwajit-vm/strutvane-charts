@@ -47,7 +47,10 @@ export const AGGREGATE_FNS: readonly AggregateFn[] = Object.freeze([
  * - `none`: one point, key {@link TOTAL_KEY};
  * - `date`: bucket starts, `YYYY-MM-DD`;
  * - `category`: enum values in declaration order, or `true`/`false`; for a string column, the
- *   stored values themselves (top N by value), plus {@link OTHER_KEY};
+ *   stored values themselves (top N), plus {@link OTHER_KEY}. Such a result carries
+ *   `meta.openKeys: true`: its keys are **untrusted text** from the rows (anything a user could
+ *   type, `__proto__` included). Render them as text, never as HTML, and look them up with a
+ *   `Map` or `Object.hasOwn`, never as bare object properties;
  * - `relation`: related record ids (top N), plus {@link OTHER_KEY}.
  *
  * @example
@@ -168,6 +171,12 @@ export interface MetricMeta {
    * small to name.
    */
   readonly truncated: boolean
+  /**
+   * `true` when the group keys are values stored in the rows (a string column): untrusted text,
+   * see {@link GroupKind}. Absent otherwise (declared values, dates, ids). Optional so 0.1.0 and
+   * 0.1.1 results still match the type.
+   */
+  readonly openKeys?: true
 }
 
 /**
@@ -197,6 +206,11 @@ export interface MetricInfo {
   readonly intervals: readonly Interval[]
   readonly groupByOptions: readonly string[]
   readonly filterable: readonly string[]
+  /**
+   * The `groupByOptions` whose keys are stored text (string columns): untrusted, see
+   * {@link GroupKind}. Absent when there are none.
+   */
+  readonly openGroupBy?: readonly string[]
 }
 
 /**

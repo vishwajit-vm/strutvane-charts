@@ -35,6 +35,61 @@ import './tables.ts'
 export const TENANT_A = '0193a0b2-0000-7000-8000-00000000000a'
 export const TENANT_B = '0193a0b2-0000-7000-8000-00000000000b'
 
+/**
+ * The framework's sensitive column names and `x_<suffix>` for each sensitive suffix
+ * (`isSensitiveColumn` in @strutvane/framework 0.5.0, read 2026-12-15), plus names only charts'
+ * own layer catches. A parity test checks none of them is ever usable.
+ */
+export const FRAMEWORK_SENSITIVE_NAMES = [
+  'password',
+  'password_hash',
+  'passwd',
+  'passcode',
+  'pin_hash',
+  'token',
+  'secret',
+  'salt',
+  'api_key',
+  'apikey',
+  'private_key',
+  'secret_key',
+  'access_key',
+  'signing_key',
+  'encryption_key',
+  'recovery_codes',
+  'otp',
+  'remember_token',
+  'two_factor_secret',
+  'two_factor_recovery_codes',
+] as const
+export const FRAMEWORK_SENSITIVE_SUFFIXES = [
+  'password',
+  'password_hash',
+  'passwd',
+  'token',
+  'secret',
+  'api_key',
+  'apikey',
+  'private_key',
+  'secret_key',
+  'access_key',
+  'signing_key',
+  'encryption_key',
+  'recovery_codes',
+] as const
+export const CHARTS_ONLY_SECRETS = [
+  'aws_access_key',
+  'webhook_signing_key',
+  'door_passcode',
+  'token_digest',
+  'digest',
+] as const
+const VAULT_SECRETS: readonly string[] = [
+  ...FRAMEWORK_SENSITIVE_NAMES,
+  ...FRAMEWORK_SENSITIVE_SUFFIXES.map((suffix) => `x_${suffix}`),
+  ...CHARTS_ONLY_SECRETS,
+]
+
 const timestamps = [
   { name: 'created_at', kind: 'timestamp', nullable: true },
   { name: 'updated_at', kind: 'timestamp', nullable: true },
@@ -100,6 +155,7 @@ export const snapshot: SchemaSnapshot = {
         { name: 'email', kind: 'string', nullable: false, length: 255 },
         { name: 'code', kind: 'string', nullable: false, length: 40 },
         { name: 'views', kind: 'integer', nullable: false },
+        { name: 'score', kind: 'integer', nullable: true },
         { name: 'published', kind: 'boolean', nullable: false },
         ...timestamps,
       ],
@@ -107,6 +163,33 @@ export const snapshot: SchemaSnapshot = {
         { name: 'posts_email_unique', columns: ['email'], unique: true },
         { name: 'posts_tenant_id_code_unique', columns: ['tenant_id', 'code'], unique: true },
       ],
+    },
+    // Only in the snapshot (never queried): every secret name the framework knows, as varchar.
+    vault: {
+      name: 'vault',
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        tenant,
+        { name: 'label', kind: 'string', nullable: true, length: 80 },
+        ...VAULT_SECRETS.map((name) => ({
+          name,
+          kind: 'string' as const,
+          nullable: true,
+          length: 80,
+        })),
+      ],
+      indexes: [],
+    },
+    // Only in the snapshot: framework bookkeeping, flagged internal.
+    audit_trail: {
+      name: 'audit_trail',
+      internal: true,
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        { name: 'ip_address', kind: 'string', nullable: true, length: 45 },
+        { name: 'action', kind: 'string', nullable: false, length: 40 },
+      ],
+      indexes: [],
     },
   },
 }
@@ -130,6 +213,17 @@ export const Employee: ModelClass<'employees', typeof employeeOptions> = Model(
 )
 
 const postOptions = {} as const
+const vaultOptions = {} as const
+const auditOptions = {} as const
+
+/** Snapshot-only: every framework secret name as a varchar column, plus `label`. */
+export const Vault: ModelClass<'vault', typeof vaultOptions> = Model('vault', vaultOptions)
+
+/** Snapshot-only: an internal (framework bookkeeping) table. */
+export const AuditTrail: ModelClass<'audit_trail', typeof auditOptions> = Model(
+  'audit_trail',
+  auditOptions,
+)
 
 /** Posts: the lead's table (a `name` string, a `content` text, a unique `email`). */
 export const Post: ModelClass<'posts', typeof postOptions> = Model('posts', postOptions)
@@ -273,6 +367,7 @@ export async function createPosts(connection: Connection, dialect: PostsDialect)
       "email" VARCHAR(255) NOT NULL,
       "code" VARCHAR(40) NOT NULL,
       "views" INTEGER NOT NULL DEFAULT 0,
+      "score" INTEGER NULL,
       "published" INTEGER NOT NULL DEFAULT 0,
       "created_at" TEXT NULL,
       "updated_at" TEXT NULL
@@ -290,6 +385,7 @@ export async function createPosts(connection: Connection, dialect: PostsDialect)
       "email" VARCHAR(255) NOT NULL,
       "code" VARCHAR(40) NOT NULL,
       "views" INTEGER NOT NULL DEFAULT 0,
+      "score" INTEGER NULL,
       "published" BOOLEAN NOT NULL DEFAULT FALSE,
       "created_at" TIMESTAMP(3) WITH TIME ZONE NULL,
       "updated_at" TIMESTAMP(3) WITH TIME ZONE NULL,
@@ -305,6 +401,7 @@ export async function createPosts(connection: Connection, dialect: PostsDialect)
       \`email\` VARCHAR(255) NOT NULL,
       \`code\` VARCHAR(40) NOT NULL,
       \`views\` INT NOT NULL DEFAULT 0,
+      \`score\` INT NULL,
       \`published\` TINYINT(1) NOT NULL DEFAULT 0,
       \`created_at\` DATETIME(3) NULL,
       \`updated_at\` DATETIME(3) NULL,
@@ -321,6 +418,7 @@ export interface PostSeed {
   readonly email?: string
   readonly code?: string
   readonly views?: number
+  readonly score?: number | null
   readonly published?: boolean
 }
 

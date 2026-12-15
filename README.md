@@ -39,6 +39,9 @@ defineMetric({ name: 'posts.by_author', model: Post, aggregate: 'count', groupBy
 - **A string column can only be a grouping.** A split needs a known set of values (an enum or a boolean), and filters stay on numbers, dates, enums, booleans and ids.
 - **Refused, with the reason:** a string column with a unique index (alone, or with the tenant column): every group would be one record, which is a list, not a chart; long text (`text`); and, as for every role, hidden, secret, id and tenant columns. Stored text that happens to spell a reserved key (`__none__`, `__other__`, `__total__`) is counted in `__other__`, never shown as that key.
 - Values are grouped exactly as stored: `Ada`, `ada` and `Adá` are three groups on every database, even where the column's collation compares them as equal (MySQL's default).
+- **The keys are untrusted text.** A result grouped by a string column carries `meta.openKeys: true`, and the manifest lists such groupings in `openGroupBy`. The keys are whatever was stored (`<script>`, `__proto__`…): render them as text, never as HTML, and look them up with a `Map` or `Object.hasOwn`, never as bare object properties.
+- A metric grouped by a string column uses its model's own permission resource (`permission` may be omitted or set to the table name), because the stored values are shown and the field rules that allow reading them belong to that resource.
+- Framework bookkeeping tables (flagged `internal`, such as sessions and tokens) are never charted, and a column the framework keeps out of API output (hidden, secret, or named like a secret) is never usable in any role.
 
 ## When a metric is wrong
 
@@ -64,7 +67,8 @@ Comparing two answers could otherwise isolate a few people: "the last 30 days" a
 - It takes **no request parameters**. `from`, `to`, `interval`, `groupBy`, `limit` and every filter get a 422.
 - Its range is the **fixed window that contains today**, cut from a fixed calendar scale (days, ISO weeks or months counted from 1970). `{ last: 12, unit: 'month' }` is the calendar year, `{ last: 3, unit: 'month' }` the calendar quarter. Two windows of one metric are always identical or disjoint.
 - It may have **one `groupBy` option**, and with a date grouping its `range.unit` must equal the interval, so each window holds whole buckets.
-- With a string or foreign-id grouping, a value backed by fewer than k rows is **never named**: it is counted in `__other__` before the top N is taken, because the key itself (a name, a customer) would say that someone with that value exists. Declared values (enum values, booleans, dates) are public, so their small cells stay listed and are hidden instead.
+- With a string or foreign-id grouping, a value is **never named** when it has fewer than k rows or when any of its cells would be hidden (for `sum` and `avg`, rows *with a value* are what count, per split series too): it is counted in `__other__` first, because the key itself (a name, a customer) would say that someone with that value exists. Declared values (enum values, booleans, dates) are public, so their small cells stay listed and are hidden instead.
+- The named groups are the first `limit` **by key**, not the largest: ranked by value, a hidden cell would be bounded by its visible neighbours.
 - `min` and `max` are refused (they return one row's value), and so is `filterable`.
 
 **Limits that remain** (the app's responsibility):

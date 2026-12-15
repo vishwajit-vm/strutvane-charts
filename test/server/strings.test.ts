@@ -270,7 +270,13 @@ describe.each(ENGINES)('string groups on %s', (engine) => {
       intervals: [],
       groupByOptions: ['name'],
       filterable: [],
+      openGroupBy: ['name'],
     })
+    // Declared groupings carry no marker.
+    const views = manifest.metrics.find((metric) => metric.name === 'posts.views')
+    expect(views?.openGroupBy).toEqual(['name'])
+    const customers = manifest.metrics.find((m) => m.name === 'invoices.private-customers')
+    expect(customers !== undefined && 'openGroupBy' in customers).toBe(false)
   })
 
   test('field rules: an unreadable string group is narrowed away like any other field', async () => {

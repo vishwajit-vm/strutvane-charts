@@ -67,6 +67,7 @@ export interface PostRow {
   email: string
   code: string
   views: number
+  score: number | null
   published: boolean
   created_at: Date | null
   updated_at: Date | null
@@ -79,6 +80,7 @@ export interface NewPost {
   email: string
   code: string
   views?: number
+  score?: number | null
   published?: boolean
 }
 
@@ -92,5 +94,17 @@ declare module '@strutvane/framework/database' {
       json: object
     }
     posts: { row: PostRow; insert: NewPost; update: Partial<NewPost>; json: object }
+    vault: {
+      row: { id: number; label: string | null }
+      insert: object
+      update: object
+      json: object
+    }
+    audit_trail: {
+      row: { id: number; ip_address: string | null; action: string }
+      insert: object
+      update: object
+      json: object
+    }
   }
 }

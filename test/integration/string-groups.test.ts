@@ -143,6 +143,15 @@ const privateByName = defineMetric({
   privacy: { minGroupSize: 3 },
 })
 
+const privateScore = defineMetric({
+  name: 'posts.private-score',
+  model: Post,
+  aggregate: { fn: 'avg', field: 'score' },
+  groupBy: 'name',
+  dateField: false,
+  privacy: { minGroupSize: 3 },
+})
+
 const AUTHORS: readonly (string | null)[] = [
   'Ada',
   'Grace',
@@ -173,7 +182,7 @@ describe.skipIf(!available).each(ENGINES)('string groups on $label', (engine) =>
     }
   }
   const handler = createChartsHandler({
-    metrics: [byAuthor, top2, views, privateByName],
+    metrics: [byAuthor, top2, views, privateByName, privateScore],
     permissions: permissions(),
     now: () => NOW,
     rateLimit: false,
@@ -205,7 +214,12 @@ describe.skipIf(!available).each(ENGINES)('string groups on $label', (engine) =>
       try {
         await seedPosts(
           TENANT_A,
-          AUTHORS.map((author, index) => ({ name: author, views: index + 1 })),
+          AUTHORS.map((author, index) => ({
+            name: author,
+            views: index + 1,
+            // Every fourth score is NULL, as the driver returns it.
+            score: index % 4 === 0 ? null : index,
+          })),
         )
         await seedPosts(TENANT_B, [{ name: 'Ada' }, { name: 'Mallory' }, { name: 'Mallory' }])
       } finally {
@@ -265,5 +279,10 @@ describe.skipIf(!available).each(ENGINES)('string groups on $label', (engine) =>
     const hidden = result(await ask('/metrics/posts.private'))
     expect(hidden.data.map((point) => point.key)).toEqual(['Ada', 'Grace', '__other__', '__none__'])
     expect(JSON.stringify(hidden)).not.toMatch(/Linus|Ken|ada|Adá/)
+    // avg: Ada has 3 scores (named); Grace has 3 rows but 2 scores, so she is never named.
+    const scores = result(await ask('/metrics/posts.private-score'))
+    expect(scores.data.map((point) => point.key)).toEqual(['Ada', '__other__', '__none__'])
+    expect(JSON.stringify(scores)).not.toMatch(/Grace|Linus|Ken/)
+    expect(scores.meta.openKeys).toBe(true)
   })
 })

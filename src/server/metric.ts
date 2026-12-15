@@ -45,6 +45,7 @@ import {
   type ChartColumn,
   type ChartModel,
   chartColumns,
+  isInternalModel,
   isOpenCategory,
   uniqueColumns,
 } from './columns.ts'
@@ -317,6 +318,10 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
   const definition = metric.definition
   const where = `Metric "${metric.name}"`
   const model = asModel(definition.model)
+  if (isInternalModel(model))
+    fail(
+      `${where}: ${model.table} is an internal table (framework or identity bookkeeping, such as sessions or tokens). Charts never read internal tables: chart an app table instead.`,
+    )
   const columns = chartColumns(model)
   let unique: ReadonlySet<string> | undefined
   /** A string column with a unique index: one group per record. Read lazily (metadata). */
@@ -376,6 +381,17 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
       fail(`${where}: groupBy "${option.field}" is not a date, so it takes no interval.`)
     return { column, kind, interval: kind === 'date' ? (option.interval ?? 'month') : undefined }
   })
+  // A string group shows stored values, and the field rules that decide whether the actor may
+  // read them are looked up for the metric's permission resource: it must be the model's own.
+  const textGroup = groups.find((group) => isOpenCategory(group.column))
+  if (
+    textGroup !== undefined &&
+    definition.permission !== undefined &&
+    definition.permission !== model.table
+  )
+    fail(
+      `${where}: a metric grouped by a string column ("${textGroup.column.name}") must use its model's own permission ("${model.table}"), because it shows the stored values and their field rules belong to that resource. Remove permission, or set it to "${model.table}".`,
+    )
   const fieldsSeen = new Set<string>()
   for (const group of groups) {
     if (fieldsSeen.has(group.column.name))
