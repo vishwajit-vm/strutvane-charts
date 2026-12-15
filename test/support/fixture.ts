@@ -236,6 +236,23 @@ export async function clearTables(connection: Connection): Promise<void> {
   })
 }
 
+/**
+ * Point the ORM at a server `connection` (MySQL or PostgreSQL) and create only the `posts` table
+ * there: what the integration suite needs to check string grouping on real servers.
+ *
+ * @example
+ * await openPostsOn(new Connection(await connectMysqlFamily({ uri })), 'mysql')
+ */
+export async function openPostsOn(connection: Connection, dialect: PostsDialect): Promise<void> {
+  registerSchema(snapshot)
+  configureOrm({ tenancy: { column: 'tenant_id' }, onUnsafeTenancy: () => undefined })
+  await runWithoutTenant('test fixture: create the posts table', () =>
+    createPosts(connection, dialect),
+  )
+  // biome-ignore lint/correctness/useHookAtTopLevel: the ORM's connection setter, not a React hook
+  useConnection(connection)
+}
+
 /** The SQL dialects the `posts` table is created on (in process and on real servers). */
 export type PostsDialect = 'sqlite' | 'postgres' | 'mysql'
 
