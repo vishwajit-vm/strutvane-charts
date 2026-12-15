@@ -316,9 +316,17 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
   const where = `Metric "${metric.name}"`
   const model = asModel(definition.model)
   const columns = chartColumns(model)
+  let unique: ReadonlySet<string> | undefined
+  /** A string column with a unique index: one group per record. Read lazily (metadata). */
+  const isUnique = (c: ChartColumn): boolean => {
+    if (!isOpenCategory(c)) return false
+    if (unique === undefined) unique = uniqueColumns(model)
+    return unique.has(c.name)
+  }
   /**
-   * The column `field` names, when it can play the role; otherwise a definition error listing
-   * the columns that can (never hidden or secret ones). `open` admits string categories.
+   * The column `field` names, when it can play the role; otherwise a definition error that says
+   * why and lists the columns that can (never hidden or secret ones). `open` admits string
+   * categories (groupBy only), except unique ones.
    */
   const pick = (
     field: string,
@@ -327,28 +335,31 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
     open: boolean,
     kinds: string,
   ): ChartColumn => {
-    const fits = (c: ChartColumn): boolean => roles.includes(c.role) && (open || !isOpenCategory(c))
+    const fits = (c: ChartColumn): boolean =>
+      roles.includes(c.role) && (open ? !isUnique(c) : !isOpenCategory(c))
     const column = columns.get(field)
-    if (column === undefined || !fits(column)) {
-      const allowed = [...columns.values()].filter(fits).map((c) => c.name)
-      const why =
-        column !== undefined && isOpenCategory(column)
-          ? ` A string column has no fixed set of values, so it can only be a groupBy.`
-          : ''
+    if (column !== undefined && fits(column)) return column
+    const allowed = [...columns.values()].filter(fits).map((c) => c.name)
+    const usable = allowed.length > 0 ? `Usable: ${allowed.join(', ')}.` : 'This table has none.'
+    if (column !== undefined && open && isUnique(column))
       fail(
-        `${where}: ${what} "${field}" is not a usable ${kinds} column of ${model.table}.${why} ` +
-          (allowed.length > 0 ? `Usable: ${allowed.join(', ')}.` : 'This table has none.') +
-          ' Hidden, secret, id, tenant and long-text columns are never usable.',
+        `${where}: ${what} "${field}" is unique in ${model.table}, so every group would be one record: a list, not a chart. ` +
+          `Group by a column whose values repeat (a status, a category, a city, a related record), or show the records in a list. ${usable}`,
       )
-    }
-    return column
+    const why =
+      column !== undefined && isOpenCategory(column) && roles.includes('category')
+        ? ' A string column has no fixed set of values, so it can only be a groupBy.'
+        : ''
+    fail(
+      `${where}: ${what} "${field}" is not a usable ${kinds} column of ${model.table}.${why} ${usable}` +
+        ' Hidden, secret, id, tenant and long-text columns are never usable.',
+    )
   }
   const agg = definition.aggregate
   const field =
     agg === 'count'
       ? undefined
       : pick(agg.field, ['numeric'], 'aggregate.field', false, 'number (integer, decimal, double)')
-  let unique: ReadonlySet<string> | undefined
   const groups: ResolvedGroup[] = groupOptions(definition).map((option) => {
     const column = pick(
       option.field,
@@ -361,15 +372,6 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
       column.role === 'date' ? 'date' : column.role === 'category' ? 'category' : 'relation'
     if (kind !== 'date' && option.interval !== undefined)
       fail(`${where}: groupBy "${option.field}" is not a date, so it takes no interval.`)
-    if (isOpenCategory(column)) {
-      // Read lazily: only string groups need the unique indexes.
-      unique ??= uniqueColumns(model)
-      if (unique.has(column.name))
-        fail(
-          `${where}: groupBy "${column.name}" is unique in ${model.table}, so every group would be one record: a list, not a chart. ` +
-            'Group by a column whose values repeat (a status, a category, a city, a related record), or show the records in a list.',
-        )
-    }
     return { column, kind, interval: kind === 'date' ? (option.interval ?? 'month') : undefined }
   })
   const fieldsSeen = new Set<string>()

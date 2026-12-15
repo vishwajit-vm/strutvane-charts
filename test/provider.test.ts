@@ -24,8 +24,7 @@ import chartsProvider, {
   readConfig,
 } from '../src/provider.ts'
 import { defineMetric } from '../src/server/metric.ts'
-import { ChartsDefinitionError } from '../src/shared/widgets.ts'
-import { Invoice, openEngine, permissions, TENANT_A, USER } from './support/fixture.ts'
+import { Invoice, openEngine, Post, permissions, TENANT_A, USER } from './support/fixture.ts'
 
 const count = defineMetric({
   name: 'invoices.count',
@@ -40,6 +39,8 @@ interface Booted {
     extra?: { clientAddress?: string; host?: string; actor?: typeof USER | null },
   ) => Promise<Response | undefined>
   readonly warnings: string[]
+  /** `logger.error` calls: the message and its fields. */
+  readonly errors: { readonly message: string; readonly fields: Record<string, unknown> }[]
 }
 
 /** A hook answer's JSON body (fails the test when the hook did not answer). */
@@ -59,6 +60,7 @@ async function boot(
     providers: [createChartsProvider(options)],
   })
   const warnings: string[] = []
+  const errors: Booted['errors'] = []
   const quiet: Logger = {
     child: () => quiet,
     trace: () => undefined,
@@ -67,7 +69,9 @@ async function boot(
     warn: (message: string, fields?: Record<string, unknown>) => {
       warnings.push(`${message} ${JSON.stringify(fields ?? {})}`)
     },
-    error: () => undefined,
+    error: (message: string, fields?: Record<string, unknown>) => {
+      errors.push({ message, fields: fields ?? {} })
+    },
     fatal: () => undefined,
     isLevelEnabled: () => true,
     flush: async () => undefined,
@@ -78,6 +82,7 @@ async function boot(
   const hooks = app.make(HooksToken)
   return {
     warnings,
+    errors,
     async ask(url, extra = {}) {
       const headers = extra.host === undefined ? undefined : { host: extra.host }
       const payload: HttpRequestHookPayload = {
@@ -296,18 +301,133 @@ describe('charts provider', () => {
     expect(ttls).toEqual([60])
   })
 
-  test('a metric naming an unusable column fails the boot', async () => {
+  describe('one invalid metric never takes the app down', () => {
+    // The lead's 0.1.1 report: one metric naming a column it can't use failed the whole boot.
     const broken = defineMetric({
       name: 'invoices.secret',
       model: Invoice,
       aggregate: { fn: 'sum', field: 'api_token' },
     })
-    const failure = await boot({ metrics: [broken], env: { APP_ENV: 'local' } }).catch(
-      (error: unknown) => error,
-    )
-    expect(failure).toBeInstanceOf(Error)
-    expect((failure as Error).cause).toBeInstanceOf(ChartsDefinitionError)
-    expect(String((failure as Error).cause)).toContain('api_token')
+    const production = { APP_ENV: 'production' }
+    const withPermissions = (a: ReturnType<typeof createApp>) =>
+      a.container.value(PermissionProviderToken, permissions())
+    const base = 'http://app.example.test/api/_charts'
+
+    test('the app boots; the invalid metric answers like an unknown name; the others work', async () => {
+      const printed = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const app = await boot({ metrics: [broken, count], env: production, bind: withPermissions })
+      expect((await app.ask(`${base}/metrics/invoices.count`))?.status).toBe(200)
+      const off = await app.ask(`${base}/metrics/invoices.secret`)
+      const unknown = await app.ask(`${base}/metrics/invoices.nothing`)
+      expect(off?.status).toBe(404)
+      expect(await off?.text()).toBe(await unknown?.text())
+      // Signed out it is the same 401 as every other name (no enumeration).
+      const guest = await app.ask(`${base}/metrics/invoices.secret`, { actor: null })
+      const guestUnknown = await app.ask(`${base}/metrics/invoices.nothing`, { actor: null })
+      expect(guest?.status).toBe(401)
+      expect(await guest?.text()).toBe(await guestUnknown?.text())
+      const manifest = (await json(await app.ask(`${base}/manifest`))) as {
+        metrics: { name: string }[]
+      }
+      expect(manifest.metrics.map((metric) => metric.name)).toEqual(['invoices.count'])
+      // Logged once at boot, at error level, with where the metric is defined and the fix.
+      expect(app.errors).toHaveLength(1)
+      expect(app.errors[0]?.message).toBe('charts.metric_invalid')
+      expect(app.errors[0]?.fields).toMatchObject({
+        metric: 'invoices.secret',
+        definedAt: expect.stringMatching(/^test\/provider\.test\.ts:\d+:\d+$/),
+        error: expect.stringContaining('"api_token" is not a usable number'),
+        effect: expect.stringContaining('switched off'),
+      })
+      // Outside local development nothing is printed: the logger is the report.
+      expect(printed).not.toHaveBeenCalled()
+    })
+
+    test('APP_ENV=local prints a framed report: the metric, the problem, the file and the fix', async () => {
+      const printed = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const app = await boot({ metrics: [broken, count], env: { APP_ENV: 'local' } })
+      expect(printed).toHaveBeenCalledTimes(1)
+      const text = String(printed.mock.calls[0]?.[0])
+      expect(text).toContain('metric "invoices.secret" is invalid and has been switched off')
+      expect(text).toContain('"api_token" is not a usable number')
+      expect(text).toMatch(/Defined at: test\/provider\.test\.ts:\d+:\d+/)
+      expect(text).toContain('every other metric keep working')
+      expect(text).toContain('Fix:')
+      expect(text).toContain('='.repeat(78))
+      const local = { clientAddress: '127.0.0.1' }
+      expect(
+        (await app.ask('http://localhost/api/_charts/metrics/invoices.count', local))?.status,
+      ).toBe(200)
+      expect(
+        (await app.ask('http://localhost/api/_charts/metrics/invoices.secret', local))?.status,
+      ).toBe(404)
+    })
+
+    test('a metric without a known source still names the usual file', async () => {
+      const printed = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const limit = Error.stackTraceLimit
+      Error.stackTraceLimit = 0
+      let nameless: ReturnType<typeof defineMetric>
+      try {
+        nameless = defineMetric({
+          name: 'invoices.nameless',
+          model: Invoice,
+          aggregate: { fn: 'sum', field: 'api_token' },
+        })
+      } finally {
+        Error.stackTraceLimit = limit
+      }
+      const app = await boot({ metrics: [nameless], env: { APP_ENV: 'local' } })
+      expect(String(printed.mock.calls[0]?.[0])).toContain(
+        'Defined at: app/charts/metrics.ts (or wherever the metric is defined)',
+      )
+      expect(app.errors[0]?.fields['definedAt']).toBe(null)
+    })
+
+    test('two metrics with one name: both are switched off (reported once), the rest work', async () => {
+      const twin = defineMetric({
+        name: 'invoices.count',
+        model: Invoice,
+        aggregate: 'count',
+        groupBy: 'status',
+        dateField: false,
+      })
+      const other = defineMetric({
+        name: 'invoices.by-status',
+        model: Invoice,
+        aggregate: 'count',
+        groupBy: 'status',
+        dateField: false,
+      })
+      const app = await boot({
+        metrics: [count, twin, other],
+        env: production,
+        bind: withPermissions,
+      })
+      expect((await app.ask(`${base}/metrics/invoices.count`))?.status).toBe(404)
+      expect((await app.ask(`${base}/metrics/invoices.by-status`))?.status).toBe(200)
+      expect(app.errors).toHaveLength(1)
+      expect(String(app.errors[0]?.fields['error'])).toContain(
+        '2 metrics are named "invoices.count"',
+      )
+    })
+
+    test("the lead's string grouping boots and answers", async () => {
+      const byAuthor = defineMetric({
+        name: 'posts.by_author',
+        model: Post,
+        aggregate: 'count',
+        groupBy: { field: 'name' },
+        limit: 10,
+      })
+      const app = await boot({ metrics: [byAuthor], env: production, bind: withPermissions })
+      expect(app.errors).toEqual([])
+      const answer = await app.ask(`${base}/metrics/posts.by_author`)
+      expect(answer?.status).toBe(200)
+      expect(((await json(answer)) as { meta: { groupKind: string } }).meta.groupKind).toBe(
+        'category',
+      )
+    })
   })
 })
 
