@@ -24,9 +24,16 @@
  *    `maxConcurrent` at once per process (more → 429); results are cached for `cacheTtl` seconds
  *    when a cache is given (default {@link DEFAULT_CACHE_TTL}).
  *
- * Failures: a tenant table queried without a tenant is a 403; a broken policy, an unscopable table
- * or a misconfigured metric is a generic 500 (details go to the logger, never to the client);
- * a cache that fails is a miss. Results are `Cache-Control: private, no-store`.
+ * Failures: a tenant table queried without a tenant is a 403; a broken policy or an unscopable
+ * table is a generic 500 (details go to the logger, never to the client); a cache that fails is a
+ * miss. Results are `Cache-Control: private, no-store`.
+ *
+ * **One bad metric never breaks the others.** A metric whose fields don't fit its model (a
+ * {@link ChartsDefinitionError}, e.g. after a migration dropped a column) is switched off: it
+ * answers exactly like an unknown name (401/404, so it can't be told apart) and is left out of the
+ * manifest, and the reason is logged once (`charts.metric_invalid`, with where it was defined).
+ * A metric that can't be checked for another reason (the schema isn't registered) answers 500 and
+ * is left out of the manifest, logged. Every other metric keeps answering.
  *
  * @module
  */
@@ -40,6 +47,7 @@ import {
   type MetricResult,
 } from '../shared/contract.ts'
 import type { MessageCatalog } from '../shared/messages.ts'
+import { ChartsDefinitionError } from '../shared/widgets.ts'
 import {
   type ChartsCache,
   cacheGeneration,
@@ -56,7 +64,7 @@ import {
   DEFAULT_RATE_LIMIT,
   type RateLimit,
 } from './limiter.ts'
-import { type Metric, type ResolvedMetric, resolveMetric } from './metric.ts'
+import { type Metric, metricSource, type ResolvedMetric, resolveMetric } from './metric.ts'
 import { ChartsProblem, jsonResponse, problemResponse } from './problems.ts'
 import { planRequest } from './request.ts'
 
@@ -205,10 +213,30 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
     }
   }
 
-  const resolve = (metric: Metric): ResolvedMetric => {
+  /** Metric names already reported as invalid, so a broken metric is logged once, not per request. */
+  const reported = new Set<string>()
+
+  /**
+   * The metric checked against its model. An invalid one is switched off: logged once and
+   * answered like an unknown name (the {@link hiddenProblem} for `actor`). Retried on every call,
+   * so a metric fixed by a schema change (watch mode re-registers it) heals without a restart.
+   */
+  const resolve = (metric: Metric, actor: Actor | null): ResolvedMetric => {
     try {
       return resolveMetric(metric)
     } catch (error) {
+      if (error instanceof ChartsDefinitionError) {
+        if (!reported.has(metric.name)) {
+          reported.add(metric.name)
+          logger?.error('charts.metric_invalid', {
+            metric: metric.name,
+            definedAt: metricSource(metric) ?? null,
+            error: error.message,
+            effect: 'This metric is switched off (404, not in the manifest) until it is fixed.',
+          })
+        }
+        throw hiddenProblem(actor)
+      }
       throw new ChartsProblem('internal_error', [], { cause: error })
     }
   }
@@ -246,7 +274,7 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
   ): Promise<Response> => {
     const metric = metrics.get(name)
     if (metric === undefined) throw hiddenProblem(context.actor)
-    const resolved = resolve(metric)
+    const resolved = resolve(metric, context.actor)
     return asTenant(context.tenantId, async () => {
       const { filter, view, fields } = await authorize(resolved, context.actor)
       spend(context)
@@ -283,9 +311,21 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
   const manifest = async (context: ChartsRequestContext): Promise<ChartsManifest> => {
     const visible: MetricInfo[] = []
     for (const metric of metrics.values()) {
+      let resolved: ResolvedMetric
+      try {
+        resolved = resolve(metric, context.actor)
+      } catch (error) {
+        // One metric that can't be checked must not take the whole manifest down: leave it out.
+        if (error instanceof ChartsProblem && error.code === 'internal_error')
+          logger?.error('charts.metric_failed', {
+            metric: metric.name,
+            error: describe(error.cause),
+          })
+        continue
+      }
       let view: ResolvedMetric
       try {
-        view = (await authorize(resolve(metric), context.actor)).view
+        view = (await authorize(resolved, context.actor)).view
       } catch (error) {
         if (error instanceof ChartsProblem && error.code !== 'internal_error') continue
         throw error

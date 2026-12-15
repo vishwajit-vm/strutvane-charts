@@ -42,7 +42,8 @@ export const CHARTS_MESSAGES_EN: MessageCatalog = Object.freeze({
   'charts.issue.range_without_date': 'This chart has no date field, so from and to do not apply.',
   'charts.issue.group_not_allowed': 'groupBy must be one of: {allowed}.',
   'charts.issue.limit_invalid': 'limit must be a whole number from 1 to {max}.',
-  'charts.issue.limit_not_allowed': 'limit only applies to charts grouped by a related record.',
+  'charts.issue.limit_not_allowed':
+    'limit only applies to charts grouped by a related record or a text value (a top N).',
   'charts.issue.filter_not_allowed':
     'Filtering on "{field}" is not allowed. Filterable: {allowed}.',
   'charts.issue.filter_not_allowed_none': 'This chart takes no filters.',

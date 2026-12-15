@@ -34,10 +34,10 @@ import {
   TOTAL_KEY,
   VALUE_SERIES,
 } from '../shared/contract.ts'
-import type { ChartColumn } from './columns.ts'
+import { type ChartColumn, isOpenCategory } from './columns.ts'
 import { Accumulator } from './numbers.ts'
 import { ChartsProblem } from './problems.ts'
-import type { AggregatePlan } from './request.ts'
+import { type AggregatePlan, isRanked } from './request.ts'
 import { type Cell, suppressSmallGroups } from './suppress.ts'
 
 /** The most rows one grouped metric reads by default (config `maxRows` raises it). */
@@ -218,8 +218,15 @@ function keyOf(
     if (date === undefined || plan.interval === undefined) return undefined
     return dateKey(startOfBucket(date, plan.interval))
   }
-  return categoryKey(value)
+  const key = categoryKey(value)
+  // A stored text that happens to spell a reserved key ("__none__", "__other__", "__total__")
+  // must not merge with that group or pose as it: it is counted in "other", never named.
+  if (isOpenCategory(column) && value !== null && value !== undefined && RESERVED.has(key))
+    return OTHER_KEY
+  return key
 }
+
+const RESERVED: ReadonlySet<string> = new Set([NONE_KEY, OTHER_KEY, TOTAL_KEY])
 
 function categoryKey(value: unknown): string {
   if (value === null || value === undefined) return NONE_KEY
@@ -256,9 +263,16 @@ function cellValue(fn: AggregatePlan['metric']['fn'], acc: Accumulator): number 
 /**
  * The groups to show, in order:
  * - dates: every bucket of the range (empty ones too);
- * - categories: every declared value in declaration order, then "none" if any row had no value;
- * - relations: the top N by the metric's value (ties by key), the rest folded into "other",
- *   then "none".
+ * - enum and boolean categories: every declared value in declaration order, then "none" if any
+ *   row had no value;
+ * - relations and string categories (values from the rows): the top N by the metric's value
+ *   (ties by key), the rest folded into "other", then "none".
+ *
+ * With privacy (`minGroupSize`), a ranked group backed by fewer rows than that is folded into
+ * "other" **before** ranking, so it is never named: for a string or an id, the key itself says
+ * that someone with that value exists (a name, a customer), even when its number is hidden.
+ * Declared values (enums, booleans, dates) are public knowledge, so their small cells stay
+ * listed and are suppressed instead.
  */
 function orderGroups(
   plan: AggregatePlan,
@@ -275,21 +289,28 @@ function orderGroups(
     if (range === undefined || interval === undefined) return { keys: [], truncated: false }
     return { keys: bucketKeys(range.from, range.to, interval), truncated: false }
   }
-  if (group.kind === 'category')
+  if (!isRanked(group))
     return { keys: withNone(group.column.values, seen.has(NONE_KEY)), truncated: false }
 
-  const ranked = [...seen]
-    .filter((key) => key !== NONE_KEY)
+  const floor = plan.metric.minGroupSize
+  const folded: string[] = seen.has(OTHER_KEY) ? [OTHER_KEY] : []
+  const candidates: string[] = []
+  for (const key of seen) {
+    if (key === NONE_KEY || key === OTHER_KEY) continue
+    if (floor !== undefined && rowsOf(groups.get(key)) < floor) folded.push(key)
+    else candidates.push(key)
+  }
+  const ranked = candidates
     .map((key) => ({ key, score: totalOf(plan, groups.get(key), newAcc) }))
     .sort((a, b) => b.score - a.score || compareKeys(a.key, b.key))
   const kept = ranked.slice(0, plan.limit).map((entry) => entry.key)
-  const folded = ranked.slice(plan.limit)
+  for (const entry of ranked.slice(plan.limit)) folded.push(entry.key)
   if (folded.length > 0) {
     const other = new Map<string, Accumulator>()
     for (const series of seriesKeys) {
       const acc = newAcc()
-      for (const entry of folded) {
-        const cell = groups.get(entry.key)?.get(series)
+      for (const key of folded) {
+        const cell = groups.get(key)?.get(series)
         if (cell !== undefined) acc.merge(cell)
       }
       other.set(series, acc)
@@ -299,6 +320,13 @@ function orderGroups(
   }
   if (seen.has(NONE_KEY)) kept.push(NONE_KEY)
   return { keys: kept, truncated: folded.length > 0 }
+}
+
+/** The rows behind a group, across all its series (NULL values included). */
+function rowsOf(cells: Map<string, Accumulator> | undefined): number {
+  let rows = 0
+  for (const acc of cells?.values() ?? []) rows += acc.rows
+  return rows
 }
 
 /** A group's value across all its series, for ranking. */

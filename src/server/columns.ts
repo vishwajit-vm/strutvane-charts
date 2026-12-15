@@ -10,12 +10,15 @@
  * - hidden (`.hidden()` in the migration or `hidden` on the model) or secret (`.secret()`), or
  *   named like a secret (`password`, `*_token`, `api_key`, …): aggregating a secret leaks it as
  *   surely as returning it (a `min(password_hash)` is a prefix oracle);
- * - free text, JSON, slugs and UUIDs (no meaningful aggregate or grouping).
+ * - free text (`text`, long text), JSON, slugs and UUIDs (no meaningful aggregate or grouping).
  *
  * Roles:
  * - `numeric`: integer, bigInteger, decimal, double: sum, avg, min, max;
  * - `date`: date, timestamp: time buckets and ranges;
- * - `category`: enum and boolean: a fixed, known set of groups;
+ * - `category`: enum and boolean, a fixed, known set of groups; and `string` (varchar), an
+ *   **open** set whose values come from the rows, shown as the top N plus "other" (see
+ *   {@link isOpenCategory}). An open category can be a grouping only: it can't be a split (a
+ *   series needs a known set) or a filter;
  * - `relation`: foreign ids: top N related records.
  *
  * @module
@@ -38,8 +41,37 @@ export interface ChartColumn {
   readonly kind: string
   /** Digits after the decimal point, for decimals; 0 for integers. */
   readonly scale: number
-  /** Enum values in declaration order (`true`/`false` for booleans); empty otherwise. */
+  /**
+   * Enum values in declaration order (`true`/`false` for booleans); empty otherwise, including
+   * for a `string` category, whose values are only known from the rows.
+   */
   readonly values: readonly string[]
+}
+
+/**
+ * Is `column` an open category: a `string` column, whose groups are whatever values the rows
+ * hold (top N plus "other"), rather than a declared set (enum, boolean)?
+ *
+ * @example
+ * isOpenCategory(chartColumns(Post).get('name')) // true
+ * isOpenCategory(chartColumns(Invoice).get('status')) // false (an enum)
+ */
+export function isOpenCategory(column: ChartColumn | undefined): boolean {
+  return column !== undefined && column.role === 'category' && column.kind === 'string'
+}
+
+/**
+ * The columns of `model` that hold a different value in every row: covered by a single-column
+ * unique index (per tenant in a tenant table), as the framework's resource metadata reports them.
+ * Grouping by one gives one group per record, which is a list, not a chart.
+ *
+ * @example
+ * uniqueColumns(User).has('email') // true
+ */
+export function uniqueColumns(model: typeof ModelBase): ReadonlySet<string> {
+  const unique = new Set<string>()
+  for (const field of model.metadata().fields) if (field.unique) unique.add(field.name)
+  return unique
 }
 
 /**
@@ -91,6 +123,7 @@ const ROLE_BY_KIND: Readonly<Record<string, ColumnRole>> = Object.freeze({
   timestamp: 'date',
   enum: 'category',
   boolean: 'category',
+  string: 'category',
   foreignId: 'relation',
 })
 
