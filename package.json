@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/charts",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "KPI cards and chart widgets for Strutvane admin screens: named metrics aggregated on the server through the framework's query builder (tenant- and policy-scoped, small groups suppressed), drawn as accessible, token-themed SVG charts.",
   "keywords": [
     "strutvane",
