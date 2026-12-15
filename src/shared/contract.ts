@@ -51,7 +51,9 @@ export const AGGREGATE_FNS: readonly AggregateFn[] = Object.freeze([
  *   `meta.openKeys: true`: its keys are **untrusted text** from the rows (anything a user could
  *   type, `__proto__` included). Render them as text, never as HTML, and look them up with a
  *   `Map` or `Object.hasOwn`, never as bare object properties;
- * - `relation`: related record ids (top N), plus {@link OTHER_KEY}.
+ * - `relation`: related record ids (top N), plus {@link OTHER_KEY}. Ids are usually whole
+ *   numbers or UUIDs; when any key is not (a foreign key to a table with a text key), the result
+ *   carries `meta.openKeys: true` too, and the same rules apply.
  *
  * @example
  * const kind: GroupKind = 'date'
@@ -172,8 +174,9 @@ export interface MetricMeta {
    */
   readonly truncated: boolean
   /**
-   * `true` when the group keys are values stored in the rows (a string column): untrusted text,
-   * see {@link GroupKind}. Absent otherwise (declared values, dates, ids). Optional so 0.1.0 and
+   * `true` when the group keys are values stored in the rows (a string column, or related ids
+   * that are not whole numbers or UUIDs): untrusted text, see {@link GroupKind}. Absent otherwise
+   * (declared values, dates, numeric or UUID ids). Optional so 0.1.0 and
    * 0.1.1 results still match the type.
    */
   readonly openKeys?: true
@@ -207,8 +210,9 @@ export interface MetricInfo {
   readonly groupByOptions: readonly string[]
   readonly filterable: readonly string[]
   /**
-   * The `groupByOptions` whose keys are stored text (string columns): untrusted, see
-   * {@link GroupKind}. Absent when there are none.
+   * The `groupByOptions` whose keys are always stored text (string columns): untrusted, see
+   * {@link GroupKind}. Absent when there are none. A relation grouping can also produce text
+   * keys; its result then says so with `meta.openKeys`.
    */
   readonly openGroupBy?: readonly string[]
 }

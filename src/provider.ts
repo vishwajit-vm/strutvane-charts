@@ -97,7 +97,7 @@ export interface ChartsConfig {
   readonly cacheStore?: string
   /** The most rows one grouped metric may read. Default 20,000. */
   readonly maxRows?: number
-  /** Chart requests per actor per minute, or `false` for no limit. Default 60. */
+  /** Chart and manifest requests per actor per minute, or `false` for no limit. Default 60. */
   readonly rateLimit?: number | false
   /** Chart computations running at once in this process. Default 4. */
   readonly maxConcurrent?: number

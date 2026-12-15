@@ -31,6 +31,14 @@ failed the whole boot ("Usable: created_at, updated_at").
   cell) and key order for named groups, `meta.openKeys` / manifest `openGroupBy` (optional),
   failure cache per schema in the handler, total-order `compareKeys`. Tests:
   `test/server/hardening.test.ts`, integration NULL scores under privacy.
+- **Second review follow-up (same branch):** `__other__` of a ranked group is always hidden on a
+  privacy metric (`suppressSmallGroups` `alwaysHide`, then complementary suppression); any check
+  failure answers like an unknown name, logged once per schema (`charts.metric_failed` for a
+  non-definition failure); field rules always intersect with the model table's own rules;
+  manifest requests count against the rate limit; `resolveMetric` cache keyed by schema token;
+  result cache format version 2; relation keys that are not whole numbers/UUIDs set `openKeys`
+  (`hasOpenKeys`; the ORM's integer cast makes a text foreign id a 500 today). README "Limits that
+  remain": rows a user adds. Tests in `test/server/hardening.test.ts`.
 - **Results:** see the PR body (gate numbers, integration).
 - **Not done:** dashboards has the same boot-crash behaviour for widgets (reported, not changed).
 - **How to verify:** `npm ci`, `npm run ci`, `npm run test:integration` (Docker).

@@ -233,10 +233,12 @@ describe.each(ENGINES)('string groups on %s', (engine) => {
     const answer = await ask('/metrics/posts.private')
     const data = result(answer)
     // Ada (4) and Grace (3) reach k = 3; Linus (2) and Ken (1) are folded, so their names never
-    // appear; "other" holds 3 rows and is shown. "none" (1 row) is suppressed, with a partner.
+    // appear. "other" (3 rows) is always hidden on a privacy metric, and "none" (1 row) is below
+    // k: two cells hidden in the line, so no partner is needed.
     expect(data.data.map((point) => point.key)).toEqual(['Ada', 'Grace', '__other__', '__none__'])
     expect(JSON.stringify(data)).not.toMatch(/Linus|Ken/)
     expect(data.data.find((point) => point.key === '__none__')?.suppressed).toEqual(['value'])
+    expect(data.data.find((point) => point.key === '__other__')?.suppressed).toEqual(['value'])
     expect(data.meta.suppressedCells).toBe(2)
     expect(data.meta.truncated).toBe(true)
     for (const point of data.data)
@@ -254,9 +256,10 @@ describe.each(ENGINES)('string groups on %s', (engine) => {
     ])
     const data = result(await ask('/metrics/invoices.private-customers'))
     expect(data.data.map((point) => point.key)).toEqual(['1', '__other__'])
+    // "other" is always hidden on a privacy metric, and customer 1 with it (its partner).
     expect(values(await ask('/metrics/invoices.private-customers'))).toEqual({
-      '1': 3,
-      __other__: 3,
+      '1': null,
+      __other__: null,
     })
   })
 

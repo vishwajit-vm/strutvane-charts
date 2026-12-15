@@ -32,8 +32,9 @@
  * {@link ChartsDefinitionError}, e.g. after a migration dropped a column) is switched off: it
  * answers exactly like an unknown name (401/404, so it can't be told apart) and is left out of the
  * manifest, and the reason is logged once (`charts.metric_invalid`, with where it was defined).
- * A metric that can't be checked for another reason (the schema isn't registered) answers 500 and
- * is left out of the manifest, logged. Every other metric keeps answering.
+ * A metric that can't be checked for another reason (its table is missing after a migration)
+ * is switched off the same way, logged once as `charts.metric_failed`: a 500 would tell a real
+ * name from a typo. Every other metric keeps answering.
  *
  * @module
  */
@@ -55,7 +56,7 @@ import {
   isMetricResult,
   normaliseParams,
 } from './cache.ts'
-import { asModel, isOpenCategory } from './columns.ts'
+import { isOpenCategory } from './columns.ts'
 import { computeMetric, DEFAULT_MAX_ROWS } from './engine.ts'
 import { fieldsKey, narrowMetric, readableFields } from './fields.ts'
 import {
@@ -65,7 +66,13 @@ import {
   DEFAULT_RATE_LIMIT,
   type RateLimit,
 } from './limiter.ts'
-import { type Metric, metricSource, type ResolvedMetric, resolveMetric } from './metric.ts'
+import {
+  type Metric,
+  metricSource,
+  type ResolvedMetric,
+  resolveMetric,
+  schemaToken,
+} from './metric.ts'
 import { ChartsProblem, jsonResponse, problemResponse } from './problems.ts'
 import { planRequest } from './request.ts'
 
@@ -189,7 +196,15 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
     const decision = await options.permissions.can(actor, permission, { type: metric.permission })
     const filter = await options.permissions.filterFor(actor, permission, metric.permission)
     if (!decision.allowed && (filter.op === 'false' || actor === null)) throw hiddenProblem(actor)
-    const readable = await readableFields(options.permissions, actor, metric.permission)
+    // Field rules belong to the table whose values are shown: with a `permission` naming another
+    // resource, the fields must be readable under both (that resource only decides viewAny and
+    // the row filter).
+    const readable = intersect(
+      await readableFields(options.permissions, actor, metric.permission),
+      metric.permission === metric.model.table
+        ? undefined
+        : await readableFields(options.permissions, actor, metric.model.table),
+    )
     const view = narrowMetric(metric, readable)
     if (view === undefined) throw hiddenProblem(actor)
     return { filter, view, fields: fieldsKey(readable) }
@@ -214,48 +229,47 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
     }
   }
 
-  /** Metric names already reported as invalid, so a broken metric is logged once, not per request. */
-  const reported = new Set<string>()
   /**
-   * The last failure of each metric that couldn't be checked, with the schema it failed on. Until
-   * the schema changes, a request answers from here instead of re-checking: a broken metric costs
-   * no more per request than an unknown name, before any permission check or request budget.
+   * The failure of each metric that couldn't be checked, with the schema it failed on. Until the
+   * schema changes, a request answers from here without re-checking or logging again, so a broken
+   * metric costs no more per request than an unknown name. Both kinds of failure are cached: a
+   * check reads only the model and the registered schema, so it fails the same way until the
+   * schema changes.
    */
-  const failures = new WeakMap<Metric, { readonly schema: object; readonly error: unknown }>()
+  const failures = new WeakMap<Metric, { readonly schema: object }>()
 
   /**
-   * The metric checked against its model. An invalid one is switched off: logged once and
-   * answered like an unknown name (the {@link hiddenProblem} for `actor`). Re-checked only when
-   * the schema changes (watch mode re-registers it), so a fixed metric heals without a restart.
+   * The metric checked against its model. A metric that fails its check, for any reason, is
+   * switched off: it answers exactly like an unknown name (the {@link hiddenProblem} for
+   * `actor`, so a 500 can't tell a real name from a typo), and the reason is logged once per
+   * schema: `charts.metric_invalid` for a definition mistake, `charts.metric_failed` otherwise.
+   * Re-checked when the schema changes (watch mode), so a fixed metric heals without a restart.
    */
   const resolve = (metric: Metric, actor: Actor | null): ResolvedMetric => {
-    const schema = schemaOf(metric)
-    const known = failures.get(metric)
-    let error: unknown
-    if (known !== undefined && known.schema === schema) error = known.error
-    else {
-      try {
-        const resolved = resolveMetric(metric)
-        failures.delete(metric)
-        return resolved
-      } catch (caught) {
-        error = caught
-        failures.set(metric, { schema, error })
-      }
-    }
-    if (error instanceof ChartsDefinitionError) {
-      if (!reported.has(metric.name)) {
-        reported.add(metric.name)
+    const schema = schemaToken(metric)
+    if (failures.get(metric)?.schema === schema) throw hiddenProblem(actor)
+    try {
+      const resolved = resolveMetric(metric)
+      failures.delete(metric)
+      return resolved
+    } catch (error) {
+      failures.set(metric, { schema })
+      if (error instanceof ChartsDefinitionError)
         logger?.error('charts.metric_invalid', {
           metric: metric.name,
           definedAt: metricSource(metric) ?? null,
           error: error.message,
           effect: 'This metric is switched off (404, not in the manifest) until it is fixed.',
         })
-      }
+      else
+        logger?.error('charts.metric_failed', {
+          metric: metric.name,
+          error: describe(error),
+          effect:
+            'This metric is switched off (404, not in the manifest) until the schema changes.',
+        })
       throw hiddenProblem(actor)
     }
-    throw new ChartsProblem('internal_error', [], { cause: error })
   }
 
   const cached = async (
@@ -331,13 +345,9 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
       let resolved: ResolvedMetric
       try {
         resolved = resolve(metric, context.actor)
-      } catch (error) {
-        // One metric that can't be checked must not take the whole manifest down: leave it out.
-        if (error instanceof ChartsProblem && error.code === 'internal_error')
-          logger?.error('charts.metric_failed', {
-            metric: metric.name,
-            error: describe(error.cause),
-          })
+      } catch {
+        // One metric that can't be checked must not take the whole manifest down: leave it out
+        // (`resolve` logged why, once).
         continue
       }
       let view: ResolvedMetric
@@ -384,7 +394,11 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
           if (request.method !== 'GET' && request.method !== 'HEAD')
             throw new ChartsProblem('method_not_allowed')
           return jsonResponse(
-            await asTenant(context.tenantId, () => manifest(context)),
+            await asTenant(context.tenantId, () => {
+              // A manifest checks every metric: it counts against the request budget too.
+              spend(context)
+              return manifest(context)
+            }),
             request.method === 'HEAD',
           )
         }
@@ -402,19 +416,14 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
   }
 }
 
-/** Stands for "no schema for this model yet" in the failure cache. */
-const NO_SCHEMA: object = Object.freeze({})
-
-/**
- * A token that changes whenever the model's registered schema does: the framework derives its
- * table info once per registered snapshot. {@link NO_SCHEMA} while the table is unknown.
- */
-function schemaOf(metric: Metric): object {
-  try {
-    return asModel(metric.definition.model).info()
-  } catch {
-    return NO_SCHEMA
-  }
+/** The fields readable under both rules; `undefined` (no rule) restricts nothing. */
+function intersect(
+  a: ReadonlySet<string> | undefined,
+  b: ReadonlySet<string> | undefined,
+): ReadonlySet<string> | undefined {
+  if (a === undefined) return b
+  if (b === undefined) return a
+  return new Set([...a].filter((name) => b.has(name)))
 }
 
 /** Run as the request's tenant, unless a tenant context is already active. */

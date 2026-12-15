@@ -33,14 +33,26 @@ export interface Cell {
  * Apply primary and complementary suppression in place to a `groups × series` grid. Returns how
  * many cells were hidden.
  *
+ * `alwaysHide` lists group indexes whose non-empty cells are hidden whatever their size, before
+ * complementary suppression runs. The engine passes the "other" group of a top N: its members
+ * are open values (names, ids), so anyone able to add rows could make "other" hold one small
+ * group plus rows they know, and subtract.
+ *
  * @example
  * const hidden = suppressSmallGroups(grid, 5)
+ * const withOther = suppressSmallGroups(grid, 5, new Set([grid.length - 1]))
  */
-export function suppressSmallGroups(grid: Cell[][], minGroupSize: number): number {
+export function suppressSmallGroups(
+  grid: Cell[][],
+  minGroupSize: number,
+  alwaysHide: ReadonlySet<number> = new Set(),
+): number {
   let hidden = 0
-  for (const row of grid) {
-    for (const cell of row) if (cell.rows > 0 && cell.rows < minGroupSize) hidden += hide(cell)
-  }
+  grid.forEach((row, index) => {
+    const forced = alwaysHide.has(index)
+    for (const cell of row)
+      if (cell.rows > 0 && (forced || cell.rows < minGroupSize)) hidden += hide(cell)
+  })
   if (hidden === 0) return 0
   // Each round hides at least one more cell or stops, so the loop ends.
   for (let changed = true; changed; ) {

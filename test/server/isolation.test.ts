@@ -5,8 +5,9 @@
  *
  * - An invalid metric (a {@link ChartsDefinitionError}) answers exactly like an unknown name,
  *   signed in and signed out, is left out of the manifest, and is logged once, not per request.
- * - A metric that can't be checked for another reason (its table is not in the schema) answers a
- *   generic 500 and is left out of the manifest; every other metric, and the manifest, still work.
+ * - A metric that can't be checked for another reason (its table is not in the schema) is switched
+ *   off the same way, so its name can't be told from a typo; every other metric, and the
+ *   manifest, still work.
  */
 import type { Logger } from '@strutvane/framework/contracts'
 import { type Connection, Model } from '@strutvane/framework/database'
@@ -90,7 +91,7 @@ describe('an invalid metric in the handler', () => {
     expect(reports[0]).toContain('internal_note')
   })
 
-  test('a metric that cannot be checked answers 500, and the manifest still answers', async () => {
+  test('a metric that cannot be checked is hidden, and the manifest still answers', async () => {
     const logger = recordingLogger()
     const handler = createChartsHandler({
       metrics: [unknownTable, count],
@@ -101,8 +102,8 @@ describe('an invalid metric in the handler', () => {
     })
     const ctx = { actor: USER, tenantId: TENANT_A }
     const failed = await call(handler, '/metrics/ghosts.count', ctx)
-    expect(failed.status).toBe(500)
-    expect(JSON.stringify(failed.body)).not.toContain('ghosts')
+    expect(failed.status).toBe(404)
+    expect(failed.body).toEqual((await call(handler, '/metrics/ghosts.other', ctx)).body)
     const manifest = await call(handler, '/manifest', ctx)
     expect(manifest.status).toBe(200)
     expect(

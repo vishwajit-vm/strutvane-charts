@@ -9,12 +9,23 @@
  *   key, never ranked by the protected value;
  * - results mark stored-text keys (`meta.openKeys`), and such keys are plain data;
  * - a metric that can't be checked is re-checked only when the schema changes;
- * - group keys have a total order (ids beyond 2^53, leading zeros).
+ * - group keys have a total order (ids beyond 2^53, leading zeros);
+ * - privacy: "other" of a top N is never shown, so rows someone adds can't be subtracted from it;
+ * - a metric that fails its check for any reason answers like an unknown name and is logged once;
+ * - field rules are those of the metric's own table, even with a foreign `permission`;
+ * - relation keys that are not whole numbers or UUIDs are marked like stored text.
  */
-import { type Connection, registerSchema } from '@strutvane/framework/database'
+import type { Logger } from '@strutvane/framework/contracts'
+import {
+  type Connection,
+  Model,
+  registerSchema,
+  runWithoutTenant,
+  sql,
+} from '@strutvane/framework/database'
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { asModel, chartColumns, isSecretName } from '../../src/server/columns.ts'
-import { compareKeys } from '../../src/server/engine.ts'
+import { compareKeys, hasOpenKeys } from '../../src/server/engine.ts'
 import { createChartsHandler } from '../../src/server/handler.ts'
 import { defineMetric, type MetricDefinition, resolveMetric } from '../../src/server/metric.ts'
 import { ChartsDefinitionError } from '../../src/shared/widgets.ts'
@@ -29,13 +40,14 @@ import {
   openEngine,
   Post,
   permissions,
+  seedInvoices,
   seedPosts,
   snapshot,
   TENANT_A,
   USER,
   Vault,
 } from '../support/fixture.ts'
-import { call, NOW, result, values } from '../support/http.ts'
+import { call, issueCodes, NOW, result, values } from '../support/http.ts'
 
 const SECRETS = [
   ...FRAMEWORK_SENSITIVE_NAMES,
@@ -272,6 +284,38 @@ describe.each(ENGINES)('privacy and text keys on %s', (engine) => {
     ])
   })
 
+  test('"other" is never shown: rows added to it cannot be subtracted', async () => {
+    // Grace is named; Victim (1 row) is folded. Two padding rows of a known value bring "other"
+    // to k rows: were it shown, other - 2 x 10 would be Victim's value.
+    await seedPosts(TENANT_A, [
+      { name: 'Grace', views: 33 },
+      { name: 'Grace', views: 33 },
+      { name: 'Grace', views: 34 },
+      { name: 'Victim', views: 777 },
+      { name: 'Pad', views: 10 },
+      { name: 'Pad', views: 10 },
+    ])
+    const answer = await ask('/metrics/posts.sum-views')
+    const data = result(answer)
+    expect(data.data.map((point) => point.key)).toEqual(['Grace', '__other__'])
+    // "other" is hidden, and its partner in the line with it (complementary suppression).
+    expect(values(answer)).toEqual({ Grace: null, __other__: null })
+    for (const point of data.data) expect(point.suppressed).toEqual(['value'])
+    const text = JSON.stringify(data)
+    for (const leak of ['777', '797', '100', 'Victim', 'Pad']) expect(text).not.toContain(leak)
+  })
+
+  test('"other" stays hidden however many rows it holds', async () => {
+    await seedPosts(TENANT_A, [
+      ...Array.from({ length: 3 }, () => ({ name: 'Grace', views: 1 })),
+      ...Array.from({ length: 3 }, () => ({ name: 'Linus', views: 2 })),
+      ...Array.from({ length: 5 }, (_, i) => ({ name: `Solo ${i}`, views: 100 })),
+    ])
+    const answer = await ask('/metrics/posts.sum-views')
+    expect(values(answer)['__other__']).toBeNull()
+    expect(JSON.stringify(result(answer))).not.toContain('500')
+  })
+
   test('stored-text keys are marked and stay plain data (__proto__, constructor)', async () => {
     await seedPosts(TENANT_A, [
       { name: '__proto__' },
@@ -340,5 +384,236 @@ describe('a metric that cannot be checked is re-checked only when the schema cha
     registerSchema(snapshot)
     expect((await call(handler, '/metrics/invoices.bad', ctx)).status).toBe(404)
     expect(spy.mock.calls.length).toBeGreaterThan(afterFirst)
+  })
+})
+
+function recordingLogger(): Logger & { readonly lines: string[] } {
+  const lines: string[] = []
+  const logger: Logger & { readonly lines: string[] } = {
+    lines,
+    child: () => logger,
+    trace: () => undefined,
+    debug: () => undefined,
+    info: () => undefined,
+    warn: () => undefined,
+    error: (message: string, fields?: Record<string, unknown>) => {
+      lines.push(`${message} ${JSON.stringify(fields ?? {})}`)
+    },
+    fatal: () => undefined,
+    isLevelEnabled: () => true,
+    flush: async () => undefined,
+  }
+  return logger
+}
+
+describe('a metric whose table is missing', () => {
+  // The schema doesn't know this table: checking fails, but not as a definition mistake (a
+  // migration dropped or renamed it).
+  const Ghost = Model('ghosts' as 'invoices')
+  const ghost = defineMetric({ name: 'ghosts.count', model: Ghost, aggregate: 'count' })
+  const count = defineMetric({
+    name: 'invoices.count',
+    model: Invoice,
+    aggregate: 'count',
+    dateField: false,
+  })
+  let connection: Connection
+  beforeAll(async () => {
+    connection = await openEngine('sqlite')
+  })
+  afterAll(async () => {
+    await connection.close()
+  })
+
+  test('answers exactly like an unknown name, signed in and out, and is logged once', async () => {
+    const logger = recordingLogger()
+    const handler = createChartsHandler({
+      metrics: [ghost, count],
+      permissions: permissions(),
+      logger,
+      now: () => NOW,
+      rateLimit: false,
+    })
+    for (const actor of [null, USER]) {
+      const ctx = { actor, tenantId: TENANT_A }
+      for (let i = 0; i < 3; i += 1) {
+        const off = await call(handler, '/metrics/ghosts.count', ctx)
+        const unknown = await call(handler, '/metrics/ghosts.unknown', ctx)
+        expect(off.status).toBe(actor === null ? 401 : 404)
+        expect(off.body).toEqual(unknown.body)
+        await call(handler, '/manifest', ctx)
+      }
+    }
+    const failed = () => logger.lines.filter((line) => line.startsWith('charts.metric_failed'))
+    expect(failed()).toHaveLength(1)
+    expect(failed()[0]).toContain('ghosts.count')
+    // A schema that still lacks the table changes nothing: no re-check, no new log line.
+    registerSchema(snapshot)
+    await call(handler, '/metrics/ghosts.count', { actor: USER, tenantId: TENANT_A })
+    expect(failed()).toHaveLength(1)
+    // Once the table is back, the metric answers again, without a restart.
+    registerSchema({
+      ...snapshot,
+      tables: { ...snapshot.tables, ghosts: { ...snapshot.tables['invoices'], name: 'ghosts' } },
+    } as typeof snapshot)
+    try {
+      expect(asModel(Ghost).info().name).toBe('ghosts')
+      const healed = await call(handler, '/manifest', { actor: USER, tenantId: TENANT_A })
+      expect(JSON.stringify(healed.body)).toContain('ghosts.count')
+    } finally {
+      registerSchema(snapshot)
+    }
+    expect(
+      (await call(handler, '/metrics/invoices.count', { actor: USER, tenantId: TENANT_A })).status,
+    ).toBe(200)
+  })
+
+  test('the manifest counts against the request budget', async () => {
+    const handler = createChartsHandler({
+      metrics: [ghost, count],
+      permissions: permissions(),
+      now: () => NOW,
+      rateLimit: { requests: 2, perSeconds: 60 },
+    })
+    const ctx = { actor: USER, tenantId: TENANT_A }
+    expect((await call(handler, '/manifest', ctx)).status).toBe(200)
+    expect((await call(handler, '/manifest', ctx)).status).toBe(200)
+    expect((await call(handler, '/manifest', ctx)).status).toBe(429)
+  })
+})
+
+describe("field rules come from the metric's own table", () => {
+  let connection: Connection
+  beforeAll(async () => {
+    connection = await openEngine('sqlite')
+  })
+  afterAll(async () => {
+    await connection.close()
+  })
+  beforeEach(async () => {
+    await clearTables(connection)
+    await seedInvoices(TENANT_A, [{ status: 'paid', total: '10.00', customer_id: 1 }])
+  })
+
+  test('a foreign permission resource cannot open fields the table hides', async () => {
+    const metric = defineMetric({
+      name: 'invoices.by-status',
+      model: Invoice,
+      permission: 'billing',
+      aggregate: { fn: 'sum', field: 'total' },
+      groupBy: 'customer_id',
+      dateField: false,
+    })
+    const provider = permissions()
+    const rules: Record<string, readonly string[]> = {
+      // The foreign resource allows everything; the table's own rules hide `status`.
+      billing: ['total', 'status', 'customer_id', 'created_at'],
+      invoices: ['total', 'customer_id', 'created_at'],
+    }
+    const asked: string[] = []
+    const handler = createChartsHandler({
+      metrics: [metric],
+      permissions: {
+        ...provider,
+        filterableFields: async (_actor, resource) => {
+          asked.push(resource)
+          return new Set(rules[resource] ?? [])
+        },
+      },
+      now: () => NOW,
+      rateLimit: false,
+    })
+    const ctx = { actor: USER, tenantId: TENANT_A }
+    expect((await call(handler, '/metrics/invoices.by-status', ctx)).status).toBe(200)
+    expect(asked).toEqual(expect.arrayContaining(['billing', 'invoices']))
+    const refused = await call(handler, '/metrics/invoices.by-status?groupBy=status', ctx)
+    expect(refused.status).toBe(422)
+    expect(issueCodes(refused).length).toBeGreaterThan(0)
+    expect(JSON.stringify(refused.body)).not.toContain('status,')
+    const filtered = await call(handler, '/metrics/invoices.by-status?filter[status]=paid', ctx)
+    expect(filtered.status).toBe(422)
+    // Neither resource allowing it closes the field, as before.
+    rules['billing'] = ['status', 'customer_id', 'created_at']
+    const narrowed = createChartsHandler({
+      metrics: [metric],
+      permissions: {
+        ...provider,
+        filterableFields: async (_actor, resource) => new Set(rules[resource] ?? []),
+      },
+      now: () => NOW,
+      rateLimit: false,
+    })
+    expect((await call(narrowed, '/metrics/invoices.by-status', ctx)).status).toBe(404)
+  })
+})
+
+describe('relation keys that are not ids', () => {
+  test('are marked as stored text; numeric and UUID ids are not', async () => {
+    // Opening an engine registers the fixture schema the metrics are checked against.
+    const connection = await openEngine('sqlite')
+    await connection.close()
+    const byCustomer = resolveMetric(
+      defineMetric({
+        name: 'invoices.by-customer',
+        model: Invoice,
+        aggregate: 'count',
+        groupBy: 'customer_id',
+        dateField: false,
+      }),
+    ).groups[0]
+    const byStatus = resolveMetric(
+      defineMetric({
+        name: 'invoices.by-status',
+        model: Invoice,
+        aggregate: 'count',
+        groupBy: 'status',
+      }),
+    ).groups[0]
+    expect(byCustomer?.kind).toBe('relation')
+    const uuid = '0193a0b2-0000-7000-8000-00000000000a'
+    expect(hasOpenKeys(byCustomer, ['1', '90071992547409930', uuid, '__other__', '__none__'])).toBe(
+      false,
+    )
+    for (const key of ['acme', '<b>1</b>', '1.5', '-1', ' 1', '']) {
+      expect(hasOpenKeys(byCustomer, ['1', key])).toBe(true)
+    }
+    // Declared groupings never carry the marker.
+    expect(hasOpenKeys(byStatus, ['anything'])).toBe(false)
+    expect(hasOpenKeys(undefined, ['anything'])).toBe(false)
+  })
+
+  test('a text value in a foreign id column fails closed, never named', async () => {
+    const connection = await openEngine('sqlite')
+    try {
+      await clearTables(connection)
+      const handler = createChartsHandler({
+        metrics: [
+          defineMetric({
+            name: 'invoices.by-customer',
+            model: Invoice,
+            aggregate: 'count',
+            groupBy: 'customer_id',
+            dateField: false,
+          }),
+        ],
+        permissions: permissions(),
+        now: () => NOW,
+        rateLimit: false,
+      })
+      await seedInvoices(TENANT_A, [{ customer_id: 1 }, { customer_id: 2 }])
+      await runWithoutTenant('test: a text value in a foreign id column', async () => {
+        await connection.run(
+          sql`UPDATE "invoices" SET "customer_id" = '<b>acme</b>' WHERE "customer_id" = 2`,
+        )
+      })
+      const answer = await call(handler, '/metrics/invoices.by-customer', {
+        actor: USER,
+        tenantId: TENANT_A,
+      })
+      expect(answer.status).toBe(500)
+      expect(JSON.stringify(answer.body)).not.toContain('acme')
+    } finally {
+      await connection.close()
+    }
   })
 })

@@ -262,7 +262,30 @@ export function defineMetric(definition: MetricDefinition): Metric {
   return metric
 }
 
-const resolvedCache = new WeakMap<Metric, ResolvedMetric>()
+const resolvedCache = new WeakMap<
+  Metric,
+  { readonly schema: object; readonly resolved: ResolvedMetric }
+>()
+
+/** Stands for "no schema for this model yet" in schema-keyed caches. */
+const NO_SCHEMA: object = Object.freeze({})
+
+/**
+ * A token that changes whenever the registered schema of the metric's model does (the framework
+ * derives a model's table info once per registered snapshot), or a fixed token while the table
+ * is unknown. Caches of checked metrics are keyed by it, so watch mode re-checks after a
+ * migration.
+ *
+ * @example
+ * schemaToken(revenue) === schemaToken(revenue) // true until registerSchema() runs again
+ */
+export function schemaToken(metric: Metric): object {
+  try {
+    return asModel(metric.definition.model).info()
+  } catch {
+    return NO_SCHEMA
+  }
+}
 const definedAt = new WeakMap<Metric, string>()
 
 /**
@@ -300,7 +323,8 @@ function callerLocation(): string | undefined {
 }
 
 /**
- * Check a metric against its model and return the resolved form (cached per metric). Call it
+ * Check a metric against its model and return the resolved form (cached per metric and
+ * registered schema, see {@link schemaToken}). Call it
  * after the schema snapshot is registered (the provider does, at boot).
  *
  * @throws ChartsDefinitionError when a field is unknown or can't play its role (a string column
@@ -313,8 +337,9 @@ function callerLocation(): string | undefined {
  * resolved.field?.name // 'total'
  */
 export function resolveMetric(metric: Metric): ResolvedMetric {
+  const schema = schemaToken(metric)
   const cached = resolvedCache.get(metric)
-  if (cached !== undefined) return cached
+  if (cached !== undefined && cached.schema === schema) return cached.resolved
   const definition = metric.definition
   const where = `Metric "${metric.name}"`
   const model = asModel(definition.model)
@@ -464,7 +489,7 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
         : definition.privacy.minGroupSize,
     cacheTtl: definition.cacheTtl,
   })
-  resolvedCache.set(metric, resolved)
+  resolvedCache.set(metric, { schema, resolved })
   return resolved
 }
 
