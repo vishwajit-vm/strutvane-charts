@@ -302,8 +302,10 @@ function callerLocation(): string | undefined {
  * Check a metric against its model and return the resolved form (cached per metric). Call it
  * after the schema snapshot is registered (the provider does, at boot).
  *
- * @throws ChartsDefinitionError when a field is unknown or can't play its role; the message lists
- *   only the usable columns (never hidden or secret ones).
+ * @throws ChartsDefinitionError when a field is unknown or can't play its role (a string column
+ *   anywhere but groupBy, a unique string column as a group); the message says why and lists only
+ *   the usable columns (never hidden or secret ones). The provider switches such a metric off
+ *   instead of failing the boot.
  *
  * @example
  * const resolved = resolveMetric(revenue)
