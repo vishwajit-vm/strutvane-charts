@@ -48,6 +48,7 @@ import {
   type MetricResult,
 } from '../shared/contract.ts'
 import type { MessageCatalog } from '../shared/messages.ts'
+import { viewAnyPermission } from '../shared/permissions.ts'
 import { ChartsDefinitionError } from '../shared/widgets.ts'
 import {
   type ChartsCache,
@@ -192,7 +193,7 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
     metric: ResolvedMetric,
     actor: Actor | null,
   ): Promise<{ filter: QueryFilter; view: ResolvedMetric; fields: string | null }> => {
-    const permission = `${metric.permission}.viewAny` as const
+    const permission = viewAnyPermission(metric.permission)
     const decision = await options.permissions.can(actor, permission, { type: metric.permission })
     const filter = await options.permissions.filterFor(actor, permission, metric.permission)
     if (!decision.allowed && (filter.op === 'false' || actor === null)) throw hiddenProblem(actor)
