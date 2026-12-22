@@ -100,6 +100,13 @@ declare module '@strutvane/framework/database' {
       update: object
       json: object
     }
+    // The skeleton's users table, for the installer's example metric (test/grants.test.ts).
+    users: {
+      row: { id: number; created_at: string | null }
+      insert: object
+      update: object
+      json: object
+    }
     audit_trail: {
       row: { id: number; ip_address: string | null; action: string }
       insert: object
