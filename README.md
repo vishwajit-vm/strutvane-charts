@@ -59,6 +59,20 @@ A metric is checked twice:
 - Hidden, secret, id and tenant columns are never usable in any metric.
 - A metric that is switched off (invalid, or its table missing) answers exactly like an unknown name, so it reveals nothing either.
 
+## Permissions to grant
+
+Charts check one permission per metric: **`<resource>.viewAny`**, where the resource is the metric's `permission` option or, by default, its model's table (`users.new` on `User` checks `users.viewAny`; `invoices.revenue` on `Invoice` checks `invoices.viewAny`). `metricPermissions(metrics)` from `@strutvane/charts/server` lists them for your own metrics, computed the same way the endpoint checks them. `node strut install:charts` prints this too.
+
+**Team roles:** inside a team, a role's `*` doesn't cover these yet ([vishwajit-vm/strutvane-auth#29](https://github.com/vishwajit-vm/strutvane-auth/issues/29)), so name each one in `config/auth.ts`:
+
+```ts
+roles: {
+  owner: { scope: 'tenant', permissions: ['*', 'invoices.viewAny'] },
+},
+```
+
+Grant a team role only metrics on team data (models with a `tenantId` column). On any other model, `users` included, the numbers cover every team.
+
 ## Privacy metrics (`privacy: { minGroupSize: k }`)
 
 For anything about people (salaries, ages, performance), turn on small-group suppression. Cells computed from 1 to k-1 rows are hidden, together with a complementary cell so totals can't recover them.

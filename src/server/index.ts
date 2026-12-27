@@ -43,6 +43,8 @@ export {
   type MetricAggregate,
   type MetricDefinition,
   type MetricPrivacy,
+  metricPermissions,
+  metricResource,
   type ResolvedGroup,
   type ResolvedMetric,
   resolveMetric,

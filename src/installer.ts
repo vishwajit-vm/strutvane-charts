@@ -12,6 +12,8 @@
  * 5. `app/providers/charts.provider.ts`: the charts provider with those metrics (kept if it exists).
  * 6. `bootstrap/providers.ts`: registers that provider (an older app with `strutvane.config.ts`
  *    gets it through the framework's config patcher instead).
+ * 7. Prints the permissions charts checks and a `config/auth.ts` team-role line that grants them
+ *    (`install/grants.ts`): a team role's `*` doesn't cover them yet (vishwajit-vm/strutvane-auth#29).
  *
  * Nothing here hard-codes another package, install order never changes the result, and running it
  * twice changes nothing the second time. A file that doesn't look like the skeleton's is never
@@ -25,6 +27,7 @@ import {
   type DevkitInstaller,
   defineInstaller,
 } from '@strutvane/framework/devkit'
+import { TEAM_EXAMPLE, teamGrantsMessage, USERS_EXAMPLE } from './install/grants.ts'
 import {
   addConfigKey,
   addProvider,
@@ -35,6 +38,7 @@ import {
   removeConfigKey,
   removeProvider,
 } from './install/patch.ts'
+import { viewAnyPermission } from './shared/permissions.ts'
 
 /** Where the installer writes and edits files, relative to the project root. */
 export const INSTALL_PATHS: {
@@ -80,15 +84,15 @@ export default defineConfig((env) => ({
 `
 
 /** `app/charts/metrics.ts` when the app has the skeleton's `User` model. */
-export const METRICS_TEMPLATE = `// Your chart metrics: what the server may compute for dashboards.
+export const METRICS_TEMPLATE: string = `// Your chart metrics: what the server may compute for dashboards.
 // A metric fixes the model, the function and the groupings; a widget only picks a metric by name.
-// Charts read through the query builder, so the tenant scope and the users.viewAny permission apply.
+// Charts read through the query builder, so the tenant scope and the ${viewAnyPermission(USERS_EXAMPLE.table)} permission apply.
 import { defineMetric, type Metric } from '@strutvane/charts/server'
 import { User } from '../models/user.ts'
 
 export const metrics: readonly Metric[] = [
   defineMetric({
-    name: 'users.new',
+    name: '${USERS_EXAMPLE.name}',
     label: 'New users',
     model: User,
     aggregate: 'count',
@@ -98,10 +102,10 @@ export const metrics: readonly Metric[] = [
 `
 
 /** `app/charts/metrics.ts` for an app without a `User` model. */
-export const EMPTY_METRICS_TEMPLATE = `// Your chart metrics: what the server may compute for dashboards.
+export const EMPTY_METRICS_TEMPLATE: string = `// Your chart metrics: what the server may compute for dashboards.
 // A metric fixes the model, the function and the groupings; a widget only picks a metric by name.
 //
-//   defineMetric({ name: 'invoices.revenue', model: Invoice, aggregate: { fn: 'sum', field: 'total' },
+//   defineMetric({ name: '${TEAM_EXAMPLE.name}', model: Invoice, aggregate: { fn: 'sum', field: 'total' },
 //     groupBy: { field: 'issued_on', interval: 'month' } })
 import type { Metric } from '@strutvane/charts/server'
 
@@ -208,6 +212,8 @@ export const installer: DevkitInstaller = defineInstaller({
     ctx.log.info(
       `Charts are served at /api/_charts. Add metrics in ${INSTALL_PATHS.metrics}; a metric is visible to users with <resource>.viewAny.`,
     )
+    // Last, so it is only printed once every step above succeeded (vishwajit-vm/strutvane-auth#29).
+    ctx.log.info(teamGrantsMessage(hasUser ? USERS_EXAMPLE : undefined))
   },
   async uninstall(ctx: DevkitInstallContext): Promise<void> {
     await unregisterProvider(ctx)

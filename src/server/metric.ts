@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url'
 import type { ModelBase } from '@strutvane/framework/database'
 import { type Interval, isInterval, type RelativeRange } from '../shared/calendar.ts'
 import { type AggregateFn, type GroupKind, isValidName } from '../shared/contract.ts'
+import { viewAnyPermission } from '../shared/permissions.ts'
 import { ChartsDefinitionError } from '../shared/widgets.ts'
 import {
   asModel,
@@ -286,6 +287,31 @@ export function schemaToken(metric: Metric): object {
     return NO_SCHEMA
   }
 }
+/**
+ * The resource a metric's `viewAny` is checked on: its `permission` option, or its model's table.
+ * Needs no schema, so it works before the app boots (and in scripts that print grants).
+ *
+ * @example
+ * metricResource(defineMetric({ name: 'invoices.count', model: Invoice, aggregate: 'count' })) // 'invoices'
+ */
+export function metricResource(metric: Metric): string {
+  return metric.definition.permission ?? asModel(metric.definition.model).table
+}
+
+/**
+ * Every permission that shows these metrics (`<resource>.viewAny`), sorted and without duplicates:
+ * exactly the names the handler checks. Inside a team, a role's `*` doesn't cover them yet
+ * (vishwajit-vm/strutvane-auth#29), so these are the names to grant a team role by hand.
+ *
+ * @example
+ * metricPermissions(metrics) // ['invoices.viewAny', 'users.viewAny']
+ */
+export function metricPermissions(metrics: readonly Metric[]): readonly string[] {
+  return Object.freeze(
+    [...new Set(metrics.map((metric) => viewAnyPermission(metricResource(metric))))].sort(),
+  )
+}
+
 const definedAt = new WeakMap<Metric, string>()
 
 /**
@@ -473,7 +499,7 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
     name: metric.name,
     label: definition.label ?? metric.name,
     model,
-    permission: definition.permission ?? model.table,
+    permission: metricResource(metric),
     fn: agg === 'count' ? 'count' : agg.fn,
     field,
     groups,

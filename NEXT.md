@@ -1,5 +1,20 @@
 # NEXT.md: `v2/charts`
 
+## 2026-12-23: print the team-role grants (`feat/print-team-grants`, vishwajit-vm/strutvane-auth#29)
+
+- **Done:** `node strut install:charts` prints, last, the permission rule (`<resource>.viewAny`),
+  the example metric's name (`users.new` checks `users.viewAny`, only when the User example was
+  written), a `config/auth.ts` team-role line (`owner: { scope: 'tenant', permissions: ['*',
+  'invoices.viewAny'] }`) and a warning to grant team roles only team-data metrics. Sentences in the
+  catalog (`charts.install.*`); line built in `src/install/grants.ts`. `metricResource` /
+  `metricPermissions` (server, exported) and `viewAnyPermission` (`src/shared/permissions.ts`) are
+  the one source for the handler, the templates and the printed names.
+- **Why `invoices`, not `users`, in the team-role line:** the skeleton's users table has no tenant
+  column, so a team role granted `users.viewAny` would see platform-wide numbers.
+- **Not done:** whether `*` should cover these is the lead's decision (auth#29); auth unchanged.
+- **Tests:** `test/grants.test.ts` (handler asks exactly `metricPermissions()`, printed text exact).
+- **How to verify:** `npm ci`, `npm run ci`.
+
 ## 2026-12-15: 0.1.2 string groups + invalid metrics isolated (`fix/0.1.2-category-strings`)
 
 The lead's report: `defineMetric({ name: 'posts.by_author', model: Post, aggregate: 'count',
