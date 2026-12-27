@@ -72,6 +72,13 @@ const ENGINES: readonly ServerEngine[] = [
       new Connection(
         await connectMysqlFamily({
           uri: `mysql://root:${password}@127.0.0.1:${port}/app`,
+          // MySQL 8 signs root in with caching_sha2_password, which needs the server's RSA public
+          // key on a connection without TLS. Since 3.26 mysql2 refuses to fetch that key unless
+          // asked (GHSA-f763-mv98-7rv9), because anyone on the network path could substitute
+          // their own key and recover the password. No such path exists here: the server is a
+          // container this run created, bound to 127.0.0.1 on a random port, with a random
+          // password that dies with it. Test-only; the package's own code opens no connection.
+          allowPublicKeyRetrieval: true,
         }),
       ),
   },
