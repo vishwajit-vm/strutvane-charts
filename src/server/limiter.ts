@@ -46,8 +46,7 @@ export const MAX_TRACKED_KEYS = 10_000
  * if (!verdict.allowed) retryAfter = verdict.retryAfter
  */
 export type RateVerdict =
-  | { readonly allowed: true }
-  | { readonly allowed: false; readonly retryAfter: number }
+  { readonly allowed: true } | { readonly allowed: false; readonly retryAfter: number }
 
 /**
  * A fixed-window counter per key.

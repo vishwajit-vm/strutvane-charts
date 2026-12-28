@@ -58,8 +58,7 @@ import {
  * const sum: MetricAggregate = { fn: 'sum', field: 'total' }
  */
 export type MetricAggregate =
-  | 'count'
-  | { readonly fn: Exclude<AggregateFn, 'count'>; readonly field: string }
+  'count' | { readonly fn: Exclude<AggregateFn, 'count'>; readonly field: string }
 
 /**
  * One way to group: a field name, or a date field with its default interval.
