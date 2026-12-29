@@ -2,6 +2,8 @@
 
 [![npm](https://img.shields.io/npm/v/@strutvane/charts)](https://www.npmjs.com/package/@strutvane/charts)
 
+**npm:** [`@strutvane/charts`](https://www.npmjs.com/package/@strutvane/charts) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Docs:** [strutvane-docs.vercel.app](https://strutvane-docs.vercel.app/)
+
 > **Status: `0.1.x`, server side only.** Metrics, the aggregate endpoint, the provider and the installer are released and tested; the React widgets are not built yet, so your UI calls the endpoint itself for now.
 
 **Charts**: KPI and chart widgets for your dashboards, computed on the server from named metrics.
