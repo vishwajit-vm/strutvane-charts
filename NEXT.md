@@ -16,6 +16,8 @@
   - grants/hardening/security tests were updated to the new names.
 - **Upgrade note:** apps with table-named grants (`invoices.viewAny`) must rename them (README "Permissions to grant", changeset).
 - **Follow-up (framework):** export `resourceTypeOf(table)` (or a table lookup on `ResourceCatalog`) so add-ons don't rely on `metadata().model`. The two agree today: both are camelCase(singular(table)).
+- **Changeset is minor (2026-12-30):** it changes which grants open a chart (table-named grants stop working), so it is a behaviour change with an upgrade note, the same level as dashboards#23, which applies the identical rule (`lowerCamel(Model.metadata().model)` = the framework's `resourceTypeOf(table)` = camelCase(singularize(table))).
+- **Merge order with #17 (SQL aggregates, merges first):** checked with `git merge-tree` against `feat/sql-aggregates` on 2026-12-30: the only conflict is this `NEXT.md` (both add a section at the top); `src/server/metric.ts` is not touched by #17's current head, and README, handler, index, installer and messages merge cleanly. Rebase after #17 and keep both NEXT.md sections.
 - **How to verify:** `npm ci`, `npm run ci`.
 
 ## 2026-12-23: print the team-role grants (`feat/print-team-grants`, vishwajit-vm/strutvane-auth#29)
