@@ -99,8 +99,10 @@ export interface MetricDefinition {
   /** The model whose rows are aggregated. All reads go through its query builder. */
   readonly model: ChartModel
   /**
-   * The permission resource checked for `viewAny` and used for the row filter, e.g. `invoices`
-   * checks `invoices.viewAny`. Default: the model's table.
+   * The permission resource checked for `viewAny` and used for the row filter, e.g. `report`
+   * checks `report.viewAny`. Default: the model's own resource name, the one the framework's CRUD
+   * API and resource catalog use (`Invoice` on `invoices` checks `invoice.viewAny`), so the same
+   * role grants (`'invoice.*'`) open the model's list and its charts.
    */
   readonly permission?: string
   readonly aggregate: MetricAggregate
@@ -158,7 +160,10 @@ export interface ResolvedMetric {
   readonly name: string
   readonly label: string
   readonly model: typeof ModelBase
+  /** The resource `viewAny` and the row filter are asked for (`permission`, or {@link modelResource}). */
   readonly permission: string
+  /** The model's own resource ({@link modelResource}): its field rules decide which fields show. */
+  readonly modelResource: string
   readonly fn: AggregateFn
   readonly field: ChartColumn | undefined
   readonly groups: readonly ResolvedGroup[]
@@ -222,7 +227,7 @@ export function defineMetric(definition: MetricDefinition): Metric {
     checkIdentifier(where, 'dateField', definition.dateField)
   for (const field of definition.filterable ?? []) checkIdentifier(where, 'filterable', field)
   if (definition.permission !== undefined && !/^[A-Za-z][\w-]{0,63}$/.test(definition.permission))
-    fail(`${where}: permission must be a resource name such as "invoices".`)
+    fail(`${where}: permission must be a resource name such as "invoice".`)
   if (definition.intervals !== undefined) {
     if (definition.intervals.length === 0 || !definition.intervals.every(isInterval))
       fail(`${where}: intervals must list at least one of day, week and month.`)
@@ -287,14 +292,32 @@ export function schemaToken(metric: Metric): object {
   }
 }
 /**
- * The resource a metric's `viewAny` is checked on: its `permission` option, or its model's table.
- * Needs no schema, so it works before the app boots (and in scripts that print grants).
+ * A model's permission resource: the framework's resource name for its table (`invoices` →
+ * `invoice`, `order_items` → `orderItem`), read from the model's resource metadata
+ * (`Model.metadata().model`, what `.strutvane/resources.json` and the resource catalog describe).
+ * The framework's CRUD API checks `invoice.viewAny` for the same table, so one role grant
+ * (`'invoice.*'`) covers the list and the charts. Earlier versions checked the table name
+ * (`invoices.viewAny`), which no framework permission or role grant used
+ * (vishwajit-vm/strutvane-charts#18). Needs the schema registered (`registerSchema`, done at boot).
  *
  * @example
- * metricResource(defineMetric({ name: 'invoices.count', model: Invoice, aggregate: 'count' })) // 'invoices'
+ * modelResource(Invoice) // 'invoice'
+ */
+export function modelResource(model: ChartModel): string {
+  const name = asModel(model).metadata().model
+  return name.charAt(0).toLowerCase() + name.slice(1)
+}
+
+/**
+ * The resource a metric's `viewAny` is checked on: its `permission` option, or its model's
+ * resource ({@link modelResource}). A `permission` naming something that isn't a model (a
+ * `report`) is asked as written: deny by default, the PermissionProvider must grant it.
+ *
+ * @example
+ * metricResource(defineMetric({ name: 'invoices.count', model: Invoice, aggregate: 'count' })) // 'invoice'
  */
 export function metricResource(metric: Metric): string {
-  return metric.definition.permission ?? asModel(metric.definition.model).table
+  return metric.definition.permission ?? modelResource(metric.definition.model)
 }
 
 /**
@@ -303,7 +326,7 @@ export function metricResource(metric: Metric): string {
  * (vishwajit-vm/strutvane-auth#29), so these are the names to grant a team role by hand.
  *
  * @example
- * metricPermissions(metrics) // ['invoices.viewAny', 'users.viewAny']
+ * metricPermissions(metrics) // ['invoice.viewAny', 'user.viewAny']
  */
 export function metricPermissions(metrics: readonly Metric[]): readonly string[] {
   return Object.freeze(
@@ -437,10 +460,10 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
   if (
     textGroup !== undefined &&
     definition.permission !== undefined &&
-    definition.permission !== model.table
+    definition.permission !== modelResource(model)
   )
     fail(
-      `${where}: a metric grouped by a string column ("${textGroup.column.name}") must use its model's own permission ("${model.table}"), because it shows the stored values and their field rules belong to that resource. Remove permission, or set it to "${model.table}".`,
+      `${where}: a metric grouped by a string column ("${textGroup.column.name}") must use its model's own permission ("${modelResource(model)}"), because it shows the stored values and their field rules belong to that resource. Remove permission, or set it to "${modelResource(model)}".`,
     )
   const fieldsSeen = new Set<string>()
   for (const group of groups) {
@@ -499,6 +522,7 @@ export function resolveMetric(metric: Metric): ResolvedMetric {
     label: definition.label ?? metric.name,
     model,
     permission: metricResource(metric),
+    modelResource: modelResource(model),
     fn: agg === 'count' ? 'count' : agg.fn,
     field,
     groups,

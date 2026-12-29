@@ -279,7 +279,7 @@ describe.each(ENGINES)('security on %s', (engine) => {
       expect(JSON.stringify(answer.body)).not.toMatch(/customer_id|issued_on|"total"|allowed/)
     })
 
-    test('the permission checked is <table>.viewAny (or the metric permission)', async () => {
+    test("the permission checked is <the model's resource>.viewAny (or the metric permission)", async () => {
       const provider = permissions()
       const handler = createChartsHandler({
         metrics: [
@@ -297,8 +297,8 @@ describe.each(ENGINES)('security on %s', (engine) => {
       await call(handler, '/metrics/invoices.count', { actor: USER, tenantId: TENANT_A })
       await call(handler, '/metrics/custom.perm', { actor: USER, tenantId: TENANT_A })
       expect(provider.calls).toEqual([
-        'can:invoices.viewAny',
-        'filter:invoices.viewAny',
+        'can:invoice.viewAny',
+        'filter:invoice.viewAny',
         'can:billing.viewAny',
         'filter:billing.viewAny',
       ])

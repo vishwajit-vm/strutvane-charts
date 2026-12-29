@@ -1,5 +1,23 @@
 # NEXT.md: `v2/charts`
 
+## 2026-12-29: permission names are the framework's resource names (`fix/resource-permission`, charts#18)
+
+- **Done:**
+  - A metric without `permission` now checks `<modelResource>.viewAny`. `modelResource(Model)` = lowerCamel of `Model.metadata().model` (`invoices` → `invoice`), the name the framework's CRUD API, resource catalog and role map use. Before, charts checked the table name (`invoices.viewAny`), which no framework permission or role grant used.
+  - Field rules for the shown table are asked under the same resource (`ResolvedMetric.modelResource`).
+  - A string group's `permission` must equal the model's resource.
+  - Installer examples print `user.viewAny` / `invoice.viewAny` (`ExampleMetric.resource`).
+  - A non-model `permission` is unchanged: asked as written, deny by default.
+- **Tests:** `test/server/resource-permission.test.ts`.
+  - With a role-grant provider, `'invoice.*'`, `'invoice.viewAny'` and `'*'` open the chart.
+  - The lookalikes `'invoices.*'`, `'invoiceLine.*'`, `'invoic.*'` and `'invoice.view'` are refused (404).
+  - `billing` is denied even with `'invoice.*'`.
+  - The class name doesn't matter (`class Bill extends Model('invoices')` → `invoice`).
+  - grants/hardening/security tests were updated to the new names.
+- **Upgrade note:** apps with table-named grants (`invoices.viewAny`) must rename them (README "Permissions to grant", changeset).
+- **Follow-up (framework):** export `resourceTypeOf(table)` (or a table lookup on `ResourceCatalog`) so add-ons don't rely on `metadata().model`. The two agree today: both are camelCase(singular(table)).
+- **How to verify:** `npm ci`, `npm run ci`.
+
 ## 2026-12-23: print the team-role grants (`feat/print-team-grants`, vishwajit-vm/strutvane-auth#29)
 
 - **Done:** `node strut install:charts` prints, last, the permission rule (`<resource>.viewAny`),

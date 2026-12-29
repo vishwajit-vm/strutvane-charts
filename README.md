@@ -42,7 +42,7 @@ defineMetric({ name: 'posts.by_author', model: Post, aggregate: 'count', groupBy
 - **Refused, with the reason:** a string column with a unique index (alone, or with the tenant column): every group would be one record, which is a list, not a chart; long text (`text`); and, as for every role, hidden, secret, id and tenant columns. Stored text that happens to spell a reserved key (`__none__`, `__other__`, `__total__`) is counted in `__other__`, never shown as that key.
 - Values are grouped exactly as stored: `Ada`, `ada` and `Adá` are three groups on every database, even where the column's collation compares them as equal (MySQL's default).
 - **The keys are untrusted text.** A result grouped by a string column carries `meta.openKeys: true`, and the manifest lists such groupings in `openGroupBy`. The keys are whatever was stored (`<script>`, `__proto__`…): render them as text, never as HTML, and look them up with a `Map` or `Object.hasOwn`, never as bare object properties.
-- A metric grouped by a string column uses its model's own permission resource (`permission` may be omitted or set to the table name), because the stored values are shown and the field rules that allow reading them belong to that resource.
+- A metric grouped by a string column uses its model's own permission resource (`permission` may be omitted or set to that resource name, `post` for `Post`), because the stored values are shown and the field rules that allow reading them belong to that resource.
 - Framework bookkeeping tables (flagged `internal`, such as sessions and tokens) are never charted, and a column the framework keeps out of API output (hidden, secret, or named like a secret) is never usable in any role.
 
 ## When a metric is wrong
@@ -57,19 +57,19 @@ A metric is checked twice:
 ## Who sees what
 
 - **`viewAny`** decides whether a user may see a metric at all. A metric someone may not view answers exactly like a name that doesn't exist, so metric names can't be probed: **401** for every name when signed out (sign in first), **404** `not_found` when signed in. A metric whose aggregated, split or date field the user can't read is hidden the same way.
-- **Field rules**: when the app's PermissionProvider implements `filterableFields(actor, resource)` (as `@strutvane/auth` does), every field a metric uses is checked against it for each user, under the metric's own table. With a `permission` naming another resource, a field must be readable under both: that resource decides `viewAny` and the row filter, never which of the table's fields show. A metric whose aggregated field, split or date field the user may not read answers exactly like an unknown metric (404) and is left out of the manifest. Groupings and filters are narrowed to readable fields; a refused one gets the same 422 as one that doesn't exist, naming only readable fields.
+- **Field rules**: when the app's PermissionProvider implements `filterableFields(actor, resource)` (as `@strutvane/auth` does), every field a metric uses is checked against it for each user, under the resource of the metric's own model (`invoice` for `Invoice`). With a `permission` naming another resource, a field must be readable under both: that resource decides `viewAny` and the row filter, never which of the table's fields show. A metric whose aggregated field, split or date field the user may not read answers exactly like an unknown metric (404) and is left out of the manifest. Groupings and filters are narrowed to readable fields; a refused one gets the same 422 as one that doesn't exist, naming only readable fields.
 - Hidden, secret, id and tenant columns are never usable in any metric.
 - A metric that is switched off (invalid, or its table missing) answers exactly like an unknown name, so it reveals nothing either.
 
 ## Permissions to grant
 
-Charts check one permission per metric: **`<resource>.viewAny`**, where the resource is the metric's `permission` option or, by default, its model's table (`users.new` on `User` checks `users.viewAny`; `invoices.revenue` on `Invoice` checks `invoices.viewAny`). `metricPermissions(metrics)` from `@strutvane/charts/server` lists them for your own metrics, computed the same way the endpoint checks them. `node strut install:charts` prints this too.
+Charts check one permission per metric: **`<resource>.viewAny`**, where the resource is the metric's `permission` option or, by default, its model's resource name: the name the framework's CRUD API and resource catalog use for the table (`users.new` on `User` checks `user.viewAny`; `invoices.revenue` on `Invoice` checks `invoice.viewAny`). So the role grants you write for a model's API (`'invoice.*'`, `'invoice.viewAny'`) also open its charts. `modelResource(Model)` gives the name; it comes from the table, not the class name. A `permission` that names something other than a model (`report`) is asked as written: nobody sees the metric until your PermissionProvider grants it. Earlier versions checked the table name (`invoices.viewAny`): rename such grants. `metricPermissions(metrics)` from `@strutvane/charts/server` lists them for your own metrics, computed the same way the endpoint checks them. `node strut install:charts` prints this too.
 
 **Team roles:** inside a team, a role's `*` doesn't cover these yet ([vishwajit-vm/strutvane-auth#29](https://github.com/vishwajit-vm/strutvane-auth/issues/29)), so name each one in `config/auth.ts`:
 
 ```ts
 roles: {
-  owner: { scope: 'tenant', permissions: ['*', 'invoices.viewAny'] },
+  owner: { scope: 'tenant', permissions: ['*', 'invoice.viewAny'] },
 },
 ```
 

@@ -12,7 +12,7 @@
  * - group keys have a total order (ids beyond 2^53, leading zeros);
  * - privacy: "other" of a top N is never shown, so rows someone adds can't be subtracted from it;
  * - a metric that fails its check for any reason answers like an unknown name and is logged once;
- * - field rules are those of the metric's own table, even with a foreign `permission`;
+ * - field rules are those of the metric's own model resource, even with a foreign `permission`;
  * - relation keys that are not whole numbers or UUIDs are marked like stored text.
  */
 import type { Logger } from '@strutvane/framework/contracts'
@@ -110,18 +110,28 @@ describe('definition hardening', () => {
       definitionError({
         name: 'posts.other-permission',
         model: Post,
-        permission: 'invoices',
+        permission: 'invoice',
         aggregate: 'count',
         groupBy: 'name',
       }),
-    ).toContain('must use its model\'s own permission ("posts")')
+    ).toContain('must use its model\'s own permission ("post")')
+    // The table name is not the resource name (charts#18).
+    expect(
+      definitionError({
+        name: 'posts.table-permission',
+        model: Post,
+        permission: 'posts',
+        aggregate: 'count',
+        groupBy: 'name',
+      }),
+    ).toContain('must use its model\'s own permission ("post")')
     // Its own resource, or other groupings with another resource, stay allowed.
     expect(() =>
       resolveMetric(
         defineMetric({
           name: 'posts.own-permission',
           model: Post,
-          permission: 'posts',
+          permission: 'post',
           aggregate: 'count',
           groupBy: 'name',
         }),
@@ -508,7 +518,7 @@ describe("field rules come from the metric's own table", () => {
     const rules: Record<string, readonly string[]> = {
       // The foreign resource allows everything; the table's own rules hide `status`.
       billing: ['total', 'status', 'customer_id', 'created_at'],
-      invoices: ['total', 'customer_id', 'created_at'],
+      invoice: ['total', 'customer_id', 'created_at'],
     }
     const asked: string[] = []
     const handler = createChartsHandler({
@@ -525,7 +535,7 @@ describe("field rules come from the metric's own table", () => {
     })
     const ctx = { actor: USER, tenantId: TENANT_A }
     expect((await call(handler, '/metrics/invoices.by-status', ctx)).status).toBe(200)
-    expect(asked).toEqual(expect.arrayContaining(['billing', 'invoices']))
+    expect(asked).toEqual(expect.arrayContaining(['billing', 'invoice']))
     const refused = await call(handler, '/metrics/invoices.by-status?groupBy=status', ctx)
     expect(refused.status).toBe(422)
     expect(issueCodes(refused).length).toBeGreaterThan(0)
