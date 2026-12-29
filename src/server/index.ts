@@ -27,7 +27,7 @@ export {
   type ColumnRole,
   chartColumns,
 } from './columns.ts'
-export { computeMetric, DEFAULT_MAX_ROWS, type EngineScope } from './engine.ts'
+export { computeMetric, DEFAULT_MAX_GROUPS, DEFAULT_MAX_ROWS, type EngineScope } from './engine.ts'
 export {
   type ChartsHandler,
   type ChartsHandlerOptions,
@@ -49,7 +49,7 @@ export {
   type ResolvedMetric,
   resolveMetric,
 } from './metric.ts'
-export { Accumulator, formatScaled, toScaled } from './numbers.ts'
+export { Accumulator, type AccumulatorPartial, formatScaled, toScaled } from './numbers.ts'
 export {
   ChartsProblem,
   type ChartsProblemCode,

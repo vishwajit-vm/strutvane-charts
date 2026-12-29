@@ -84,6 +84,22 @@ export interface NewPost {
   published?: boolean
 }
 
+/** A row of `ledger`: a decimal wider than SQLite can sum exactly (the row path). */
+export interface LedgerRow {
+  id: number
+  tenant_id: string
+  kind: 'in' | 'out'
+  amount: string | null
+  booked_on: string | null
+}
+
+/** What creating a ledger entry takes. */
+export interface NewLedger {
+  kind: 'in' | 'out'
+  amount?: string | null
+  booked_on?: string | null
+}
+
 declare module '@strutvane/framework/database' {
   interface TableRegistry {
     invoices: { row: InvoiceRow; insert: NewInvoice; update: Partial<NewInvoice>; json: object }
@@ -94,6 +110,7 @@ declare module '@strutvane/framework/database' {
       json: object
     }
     posts: { row: PostRow; insert: NewPost; update: Partial<NewPost>; json: object }
+    ledger: { row: LedgerRow; insert: NewLedger; update: Partial<NewLedger>; json: object }
     vault: {
       row: { id: number; label: string | null }
       insert: object

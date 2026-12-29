@@ -62,6 +62,7 @@ describe('installer', () => {
     expect(result.committed).toBe(true)
     expect(read(root, INSTALL_PATHS.config)).toBe(CONFIG_TEMPLATE)
     expect(CONFIG_TEMPLATE).toContain("env.integer('CHARTS_CACHE_TTL', 60)")
+    expect(CONFIG_TEMPLATE).toContain('maxGroups: 10_000')
     expect(CONFIG_TEMPLATE).toContain('maxRows: 20_000')
     expect(CONFIG_TEMPLATE).toContain('rateLimit: 60')
     expect(read(root, INSTALL_PATHS.metrics)).toBe(METRICS_TEMPLATE)

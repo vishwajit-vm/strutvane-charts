@@ -1,5 +1,29 @@
 # NEXT.md: `v2/charts`
 
+## 2026-12-29: SQL aggregates (`feat/sql-aggregates`, framework 0.5 `aggregate()`, RFC-0014)
+
+- **Done:** grouped metrics are one `aggregate()` statement (`by`: the group, a UTC `bucket()`
+  for dates, plus the split; `values`: `count()`, and for field metrics `count(field)` plus
+  `sum`/`min`/`max`; avg divides the exact sum here, as before). Partials become `Accumulator`s
+  (`Accumulator.fromPartial`); ordering, top N, `__other__`, privacy folding and suppression are
+  unchanged. All groups are fetched (bounded by `maxGroups`, default 10,000, config/handler/
+  `EngineScope`): a SQL top N can't reproduce `compareKeys` ties, privacy folding before the cut
+  or `__other__`'s partials. `aggregate_too_many_groups` → 422 `payload_too_large` (catalog text
+  now says "groups or records"). `request.signal` → `withSignal()`. Peer/compat `^0.5.0`.
+- **Rows are still read** (old path, `maxRows`) in two cases: a string group on MySQL/MariaDB
+  (`groupsByCollation`: `utf8mb4_0900_ai_ci` would merge Ada/ada/Adá) and a `not_aggregatable`
+  refusal (exact sum/avg of a decimal > 15 digits on SQLite).
+- **Tests:** `test/server/equivalence.test.ts` (0.1.3 engine kept verbatim in
+  `test/support/legacy-engine.ts`; 434 comparisons per engine on sqlite + pglite: every fn ×
+  decimal/integer/double, every group kind, split, filters, policy filter, soft deletes, other
+  tenant, NULLs, bucket edges, reserved spellings, privacy), `test/server/sql-path.test.ts` (row
+  path on a decimal(18,2) `ledger` table, cancellation, maxGroups bounds, collation rule,
+  `fromPartial`), integration (MySQL 8.4 + PostgreSQL 18): 20 SQL-vs-legacy comparisons each.
+- **Follow-ups (framework):** a run-time-name entry for `aggregate()` (RFC-0014 §1
+  `Model.column()`/`scopedQuery()`; charts widens the type in one place, `aggregateRows`), binary
+  (collation-free) string group keys on MySQL, named time zones (RFC-0014 open question 1).
+- **How to verify:** `npm ci`, `npm run ci`, `npm run test:integration` (Docker).
+
 ## 2026-12-23: print the team-role grants (`feat/print-team-grants`, vishwajit-vm/strutvane-auth#29)
 
 - **Done:** `node strut install:charts` prints, last, the permission rule (`<resource>.viewAny`),

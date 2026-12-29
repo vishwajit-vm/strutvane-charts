@@ -11,6 +11,25 @@
  */
 
 /**
+ * Partial aggregates of one group, as `aggregate()` returns them (see {@link Accumulator.fromPartial}).
+ *
+ * @example
+ * const partial: AccumulatorPartial = { rows: 4, count: 3, sum: '120.50' }
+ */
+export interface AccumulatorPartial {
+  /** Rows in the group, including rows whose value is NULL (`count()`). */
+  readonly rows: number
+  /** Non-NULL values (`count(field)`). */
+  readonly count: number
+  /** `sum(field)`: exact decimal text, a whole number, or a double; NULL when there are no values. */
+  readonly sum?: unknown
+  /** `min(field)`, or NULL. */
+  readonly min?: unknown
+  /** `max(field)`, or NULL. */
+  readonly max?: unknown
+}
+
+/**
  * A running aggregate of one cell: how many values, their exact sum, and the extremes.
  *
  * @example
@@ -37,6 +56,31 @@ export class Accumulator {
     this.#float = float
   }
 
+  /**
+   * An accumulator from partial aggregates the database computed for one group (`aggregate()`):
+   * the row count, the non-NULL count, and the sum, smallest and largest value when asked for.
+   * Values are converted exactly as {@link Accumulator.add} converts row values (decimal text and
+   * integers as scaled `bigint`s, doubles as numbers), so a cell built from SQL and a cell built
+   * from the same rows report the same numbers. A value in any other format is a framework bug:
+   * refused (fail closed), never read as 0.
+   *
+   * @example
+   * Accumulator.fromPartial(2, false, { rows: 3, count: 2, sum: '3.75' }).avg() // 1.875
+   */
+  static fromPartial(scale: number, float: boolean, partial: AccumulatorPartial): Accumulator {
+    const acc = new Accumulator(scale, float)
+    acc.rows = partial.rows
+    acc.count = partial.count
+    const sum = acc.#parse(partial.sum)
+    if (typeof sum === 'bigint') acc.#exact = sum
+    else if (sum !== undefined) acc.#floatSum = sum
+    for (const extreme of [partial.min, partial.max]) {
+      const value = acc.#parse(extreme)
+      if (value !== undefined) acc.#extend(acc.#toNumber(value))
+    }
+    return acc
+  }
+
   /** Count a row; add its value when it has one (`null`/`undefined` count as rows only). */
   add(value: unknown): void {
     this.rows += 1
@@ -44,16 +88,9 @@ export class Accumulator {
     const numeric = this.#float ? toFloat(value) : toScaled(value, this.#scale)
     if (numeric === undefined) return
     this.count += 1
-    let asNumber: number
-    if (typeof numeric === 'bigint') {
-      this.#exact += numeric
-      asNumber = Number(numeric) / 10 ** this.#scale
-    } else {
-      this.#floatSum += numeric
-      asNumber = numeric
-    }
-    if (this.#min === undefined || asNumber < this.#min) this.#min = asNumber
-    if (this.#max === undefined || asNumber > this.#max) this.#max = asNumber
+    if (typeof numeric === 'bigint') this.#exact += numeric
+    else this.#floatSum += numeric
+    this.#extend(this.#toNumber(numeric))
   }
 
   /** Fold another accumulator in (for "other" groups). */
@@ -66,6 +103,26 @@ export class Accumulator {
       this.#min = other.#min
     if (other.#max !== undefined && (this.#max === undefined || other.#max > this.#max))
       this.#max = other.#max
+  }
+
+  /** A partial value in this accumulator's arithmetic; `undefined` for NULL; throws otherwise. */
+  #parse(value: unknown): bigint | number | undefined {
+    if (value === null || value === undefined) return undefined
+    const numeric = this.#float ? toFloat(value) : toScaled(value, this.#scale)
+    if (numeric === undefined)
+      throw new TypeError('The database returned a chart aggregate in an unexpected format.')
+    return numeric
+  }
+
+  /** The value as a `number` (what min and max report). */
+  #toNumber(numeric: bigint | number): number {
+    return typeof numeric === 'bigint' ? Number(numeric) / 10 ** this.#scale : numeric
+  }
+
+  /** Widen the extremes to include `value`. */
+  #extend(value: number): void {
+    if (this.#min === undefined || value < this.#min) this.#min = value
+    if (this.#max === undefined || value > this.#max) this.#max = value
   }
 
   /** The sum, rounded to the column's scale (0 when there were no values). */

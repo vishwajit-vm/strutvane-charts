@@ -24,7 +24,7 @@ export const CHARTS_MESSAGES_EN: MessageCatalog = Object.freeze({
   'charts.problem.method_not_allowed': 'Chart data can only be read (GET).',
   'charts.problem.internal_error': 'The chart could not be computed. The error was logged.',
   'charts.problem.payload_too_large':
-    'This chart covers too many records to compute. Choose a shorter period or add a filter.',
+    'This chart has too many groups or records to compute. Choose a shorter period or add a filter.',
   'charts.problem.rate_limited': 'Too many chart requests. Wait a moment and try again.',
   // Server: validation issues (one per problem with the request)
   'charts.issue.unknown_parameter':
@@ -89,7 +89,7 @@ export const CHARTS_MESSAGES_EN: MessageCatalog = Object.freeze({
   'charts.ui.error.unauthenticated': 'Sign in again to see this chart.',
   'charts.ui.error.not_found': 'This chart is not available.',
   'charts.ui.error.validation': 'This chart is set up with invalid options: {detail}',
-  'charts.ui.error.too_large': 'Too many records for one chart. Choose a shorter period.',
+  'charts.ui.error.too_large': 'Too many groups or records for one chart. Choose a shorter period.',
   'charts.ui.error.rate_limited': 'Too many requests. Retry in a moment.',
   // Installer (`node strut install:charts`): the permissions to grant, printed after the install
   'charts.install.permissions':

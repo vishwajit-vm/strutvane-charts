@@ -22,12 +22,12 @@
  * - **`LoggerToken`** for failures and **`CacheManagerToken`** when caching is on.
  *
  * Settings come from `config/charts.ts` (key `charts`): `enabled`, `path`, `cacheTtl`,
- * `cacheStore`, `maxRows`, `rateLimit`, `maxConcurrent`. Metrics are code (they hold model classes), so they come from the
+ * `cacheStore`, `maxGroups`, `maxRows`, `rateLimit`, `maxConcurrent`. Metrics are code (they hold model classes), so they come from the
  * token, never from a config file (config may be cached as JSON).
  *
  * Failure scenarios:
  * - **No `config/charts.ts`:** the defaults (enabled, `/api/_charts`, a 60-second cache when the
- *   app has a cache store, 20,000 rows, 60 requests per actor per minute, 4 computations at once).
+ *   app has a cache store, 10,000 groups, 60 requests per actor per minute, 4 computations at once).
  * - **An invalid setting:** the boot fails naming it; a typo must never silently change limits.
  * - **A metric that doesn't fit its model** (an unusable or missing column, a unique column as a
  *   group, two metrics with one name): **that metric is switched off and the app boots.** It
@@ -61,7 +61,7 @@ import {
   token,
 } from '@strutvane/framework/core'
 import type { ChartsCache } from './server/cache.ts'
-import { DEFAULT_MAX_ROWS } from './server/engine.ts'
+import { DEFAULT_MAX_GROUPS, DEFAULT_MAX_ROWS, MAX_GROUPS_LIMIT } from './server/engine.ts'
 import { type ChartsHandler, createChartsHandler, DEFAULT_CACHE_TTL } from './server/handler.ts'
 import { DEFAULT_MAX_CONCURRENT, DEFAULT_RATE_LIMIT } from './server/limiter.ts'
 import { isLocalRequest } from './server/loopback.ts'
@@ -95,7 +95,15 @@ export interface ChartsConfig {
   readonly cacheTtl?: number
   /** Which framework cache store to use. Default: the app's default store. */
   readonly cacheStore?: string
-  /** The most rows one grouped metric may read. Default 20,000. */
+  /**
+   * The most groups (group x split cells) one grouped metric may have; more is a 422 that asks
+   * for a shorter period. Default 10,000.
+   */
+  readonly maxGroups?: number
+  /**
+   * The most rows a metric computed from rows may read: a string group on MySQL/MariaDB, or an
+   * exact sum of a decimal over 15 digits on SQLite. Default 20,000.
+   */
   readonly maxRows?: number
   /** Chart and manifest requests per actor per minute, or `false` for no limit. Default 60. */
   readonly rateLimit?: number | false
@@ -153,6 +161,7 @@ export function createChartsProvider(options: ChartsProviderOptions = {}): Provi
           basePath: cfg.path ?? DEFAULT_BASE_PATH,
           ...(logger === undefined ? {} : { logger }),
           ...(cache === undefined ? {} : { cache, cacheTtl: cfg.cacheTtl ?? DEFAULT_CACHE_TTL }),
+          maxGroups: cfg.maxGroups ?? DEFAULT_MAX_GROUPS,
           maxRows: cfg.maxRows ?? DEFAULT_MAX_ROWS,
           rateLimit:
             cfg.rateLimit === false
@@ -319,6 +328,7 @@ export function readConfig(app: Pick<Application, 'settings'>): ChartsConfig {
     'path',
     'cacheTtl',
     'cacheStore',
+    'maxGroups',
     'maxRows',
     'rateLimit',
     'maxConcurrent',
@@ -346,6 +356,11 @@ export function readConfig(app: Pick<Application, 'settings'>): ChartsConfig {
     if (typeof raw['cacheStore'] !== 'string' || raw['cacheStore'] === '')
       throw setting('cacheStore', 'the name of a cache store in config/cache.ts')
     out.cacheStore = raw['cacheStore']
+  }
+  if (raw['maxGroups'] !== undefined) {
+    if (!isWhole(raw['maxGroups'], 1, MAX_GROUPS_LIMIT))
+      throw setting('maxGroups', 'a whole number, 1 to 1000000')
+    out.maxGroups = raw['maxGroups']
   }
   if (raw['maxRows'] !== undefined) {
     if (!isWhole(raw['maxRows'], 1, 5_000_000))

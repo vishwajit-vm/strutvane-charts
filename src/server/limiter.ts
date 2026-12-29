@@ -2,10 +2,10 @@
  * Load limits for the charts endpoint: a per-actor request budget and a cap on grouped
  * computations running at once.
  *
- * Why: one grouped chart may read up to `maxRows` rows and bucket them in JavaScript (the 0.2 query
- * builder has no `GROUP BY`). A dashboard that refreshes in a loop, or a script that asks for every
- * interval of every metric, would otherwise keep the database and the event loop busy for
- * everyone. The budget is per actor (and tenant), so one busy user never slows another one down;
+ * Why: one grouped chart is an aggregate statement over the whole period (up to `maxGroups`
+ * groups, or `maxRows` rows where rows are still read). A dashboard that refreshes in a loop, or a
+ * script that asks for every interval of every metric, would otherwise keep the database and the
+ * event loop busy for everyone. The budget is per actor (and tenant), so one busy user never slows another one down;
  * the concurrency cap protects the process as a whole.
  *
  * Both are in memory, per process: with several app processes each keeps its own count, so the

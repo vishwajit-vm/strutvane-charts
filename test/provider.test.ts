@@ -241,7 +241,7 @@ describe('charts provider', () => {
     const app = await boot({
       metrics: [count],
       env: { APP_ENV: 'local' },
-      charts: { path: '/charts', rateLimit: 1, maxConcurrent: 2, maxRows: 10 },
+      charts: { path: '/charts', rateLimit: 1, maxConcurrent: 2, maxGroups: 10, maxRows: 10 },
     })
     const url = 'http://localhost/charts/metrics/invoices.count'
     expect((await app.ask(url, { clientAddress: '127.0.0.1' }))?.status).toBe(200)
@@ -442,6 +442,7 @@ describe('readConfig', () => {
         path: '/x',
         cacheTtl: 5,
         cacheStore: 'redis',
+        maxGroups: 50,
         maxRows: 100,
         rateLimit: false,
         maxConcurrent: 8,
@@ -451,6 +452,7 @@ describe('readConfig', () => {
       path: '/x',
       cacheTtl: 5,
       cacheStore: 'redis',
+      maxGroups: 50,
       maxRows: 100,
       rateLimit: false,
       maxConcurrent: 8,
@@ -470,6 +472,9 @@ describe('readConfig', () => {
       ['cacheTtl', 1.5],
       ['cacheStore', ''],
       ['cacheStore', 1],
+      ['maxGroups', 0],
+      ['maxGroups', 1_000_001],
+      ['maxGroups', 2.5],
       ['maxRows', 0],
       ['rateLimit', 0],
       ['rateLimit', true],
