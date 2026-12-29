@@ -45,6 +45,7 @@ export {
   type MetricPrivacy,
   metricPermissions,
   metricResource,
+  modelResource,
   type ResolvedGroup,
   type ResolvedMetric,
   resolveMetric,

@@ -86,7 +86,7 @@ export default defineConfig((env) => ({
 /** `app/charts/metrics.ts` when the app has the skeleton's `User` model. */
 export const METRICS_TEMPLATE: string = `// Your chart metrics: what the server may compute for dashboards.
 // A metric fixes the model, the function and the groupings; a widget only picks a metric by name.
-// Charts read through the query builder, so the tenant scope and the ${viewAnyPermission(USERS_EXAMPLE.table)} permission apply.
+// Charts read through the query builder, so the tenant scope and the ${viewAnyPermission(USERS_EXAMPLE.resource)} permission apply.
 import { defineMetric, type Metric } from '@strutvane/charts/server'
 import { User } from '../models/user.ts'
 
@@ -115,7 +115,7 @@ export const metrics: readonly Metric[] = []
 /** `app/providers/charts.provider.ts`: the charts provider, with the app's metrics. */
 export const PROVIDER_TEMPLATE = `// The charts provider, with your metrics (app/charts/metrics.ts).
 // Settings are in config/charts.ts; who may see a chart is your PermissionProvider's
-// <resource>.viewAny (e.g. users.viewAny), with its row filter applied.
+// <resource>.viewAny (e.g. user.viewAny for User), with its row filter applied.
 import { createChartsProvider } from '@strutvane/charts/provider'
 import { metrics } from '../charts/metrics.ts'
 

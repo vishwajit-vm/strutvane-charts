@@ -9,9 +9,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Connection } from '@strutvane/framework/database'
-import { Model } from '@strutvane/framework/database'
+import { Model, registerSchema } from '@strutvane/framework/database'
 import { runInstaller } from '@strutvane/framework/devkit'
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 import {
   TEAM_EXAMPLE,
   TEAM_WILDCARD_ISSUE,
@@ -29,11 +29,32 @@ import { createChartsHandler } from '../src/server/handler.ts'
 import { defineMetric, metricPermissions, metricResource } from '../src/server/metric.ts'
 import { formatMessage } from '../src/shared/messages.ts'
 import { viewAnyPermission } from '../src/shared/permissions.ts'
-import { Invoice, openEngine, permissions, TENANT_A, USER } from './support/fixture.ts'
+import { Invoice, openEngine, permissions, snapshot, TENANT_A, USER } from './support/fixture.ts'
 import { call, NOW } from './support/http.ts'
 
 /** The skeleton's `User` model, as the generated metrics file imports it. */
 class User extends Model('users') {}
+
+/** The fixture schema plus the skeleton's `users` table (resource names come from the schema). */
+const withUsers = {
+  ...snapshot,
+  tables: {
+    ...snapshot.tables,
+    users: {
+      name: 'users',
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        { name: 'name', kind: 'string', nullable: false, length: 255 },
+        { name: 'created_at', kind: 'timestamp', nullable: true },
+      ],
+      indexes: [],
+    },
+  },
+} as const satisfies typeof snapshot
+// Before every test: opening an engine registers the fixture schema alone.
+beforeEach(() => {
+  registerSchema(withUsers)
+})
 
 /** The metric the generated file defines, exactly as METRICS_TEMPLATE writes it. */
 const usersNew = defineMetric({
@@ -68,9 +89,11 @@ function app(options: { readonly user: boolean }): string {
 }
 
 describe('the permission names', () => {
-  test('a metric checks <permission option or model table>.viewAny', () => {
-    expect(viewAnyPermission('invoices')).toBe('invoices.viewAny')
-    expect(metricResource(revenue)).toBe('invoices')
+  test("a metric checks <permission option or the model's resource>.viewAny", () => {
+    expect(viewAnyPermission('invoice')).toBe('invoice.viewAny')
+    expect(metricResource(revenue)).toBe('invoice')
+    expect(metricResource(usersNew)).toBe(USERS_EXAMPLE.resource)
+    expect(metricResource(revenue)).toBe(TEAM_EXAMPLE.resource)
     const billing = defineMetric({
       name: 'billing.total',
       model: Invoice,
@@ -80,8 +103,8 @@ describe('the permission names', () => {
     expect(metricResource(billing)).toBe('billing')
     expect(metricPermissions([usersNew, billing, revenue, revenue])).toEqual([
       'billing.viewAny',
-      'invoices.viewAny',
-      'users.viewAny',
+      'invoice.viewAny',
+      'user.viewAny',
     ])
   })
 
@@ -95,7 +118,7 @@ describe('the permission names', () => {
     })
 
     test.each([
-      ['the model table', revenue],
+      ['the model resource', revenue],
       [
         'a permission option',
         defineMetric({
@@ -138,9 +161,9 @@ describe('what install:charts prints', () => {
     expect(printed.at(-1)).toBe(teamGrantsMessage(USERS_EXAMPLE))
     expect(printed.at(-1)).toBe(
       [
-        "Permissions: a metric shows to users with <resource>.viewAny, where the resource is the metric's permission option or its model's table. Your example metric users.new checks users.viewAny.",
+        "Permissions: a metric shows to users with <resource>.viewAny, where the resource is the metric's permission option or its model's resource name (Invoice: invoice). Your example metric users.new checks user.viewAny.",
         "Team roles: inside a team, '*' doesn't cover these yet (https://github.com/vishwajit-vm/strutvane-auth/issues/29), so name each one in config/auth.ts, for example:",
-        "  owner: { scope: 'tenant', permissions: ['*', 'invoices.viewAny'] },",
+        "  owner: { scope: 'tenant', permissions: ['*', 'invoice.viewAny'] },",
         'Grant a team role only metrics on team data (models with a tenantId column): on any other model, users included, the numbers cover every team.',
       ].join('\n'),
     )
@@ -158,8 +181,8 @@ describe('what install:charts prints', () => {
     const last = result.messages.at(-1)?.message ?? ''
     expect(last).toBe(teamGrantsMessage(undefined))
     expect(last).not.toContain(formatMessage('charts.install.permissions_example'))
-    expect(last).not.toContain('users.viewAny')
-    expect(last).toContain(teamRoleLine(['invoices.viewAny']))
+    expect(last).not.toContain('user.viewAny')
+    expect(last).toContain(teamRoleLine(['invoice.viewAny']))
   })
 
   test('the team-role line keeps * and quotes every name', () => {

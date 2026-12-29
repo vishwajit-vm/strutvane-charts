@@ -93,7 +93,7 @@ export const CHARTS_MESSAGES_EN: MessageCatalog = Object.freeze({
   'charts.ui.error.rate_limited': 'Too many requests. Retry in a moment.',
   // Installer (`node strut install:charts`): the permissions to grant, printed after the install
   'charts.install.permissions':
-    "Permissions: a metric shows to users with <resource>.viewAny, where the resource is the metric's permission option or its model's table.",
+    "Permissions: a metric shows to users with <resource>.viewAny, where the resource is the metric's permission option or its model's resource name (Invoice: invoice).",
   'charts.install.permissions_example': 'Your example metric {metric} checks {permission}.',
   'charts.install.team_roles':
     "Team roles: inside a team, '*' doesn't cover these yet ({issue}), so name each one in config/auth.ts, for example:",

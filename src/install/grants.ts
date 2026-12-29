@@ -18,17 +18,23 @@ import { viewAnyPermission } from '../shared/permissions.ts'
 /** The issue that decides whether a team role's `*` should cover these permissions. */
 export const TEAM_WILDCARD_ISSUE = 'https://github.com/vishwajit-vm/strutvane-auth/issues/29'
 
-/** A metric the installer writes or suggests: its name and its model's table. */
+/** A metric the installer writes or suggests: its name, its model's table and resource name. */
 export interface ExampleMetric {
   readonly name: string
   readonly table: string
+  /** The framework's resource name for the table (`users` → `user`), as `modelResource` gives it. */
+  readonly resource: string
 }
 
 /**
  * The metric the generated `app/charts/metrics.ts` defines when the app has the skeleton's `User`
  * model (whose table is `users`).
  */
-export const USERS_EXAMPLE: ExampleMetric = Object.freeze({ name: 'users.new', table: 'users' })
+export const USERS_EXAMPLE: ExampleMetric = Object.freeze({
+  name: 'users.new',
+  table: 'users',
+  resource: 'user',
+})
 
 /**
  * The commented example in `app/charts/metrics.ts` of an app without a `User` model, and the one
@@ -39,14 +45,15 @@ export const USERS_EXAMPLE: ExampleMetric = Object.freeze({ name: 'users.new', t
 export const TEAM_EXAMPLE: ExampleMetric = Object.freeze({
   name: 'invoices.revenue',
   table: 'invoices',
+  resource: 'invoice',
 })
 
 /**
  * A team-role line for `config/auth.ts`: the role keeps `*` and names each permission.
  *
  * @example
- * teamRoleLine(['invoices.viewAny'])
- * // "  owner: { scope: 'tenant', permissions: ['*', 'invoices.viewAny'] },"
+ * teamRoleLine(['invoice.viewAny'])
+ * // "  owner: { scope: 'tenant', permissions: ['*', 'invoice.viewAny'] },"
  */
 export function teamRoleLine(grants: readonly string[], role = 'owner'): string {
   const list = ['*', ...grants].map((grant) => `'${grant}'`).join(', ')
@@ -68,12 +75,12 @@ export function teamGrantsMessage(example: ExampleMetric | undefined): string {
       ? rule
       : `${rule} ${formatMessage('charts.install.permissions_example', {
           metric: example.name,
-          permission: viewAnyPermission(example.table),
+          permission: viewAnyPermission(example.resource),
         })}`
   return [
     first,
     formatMessage('charts.install.team_roles', { issue: TEAM_WILDCARD_ISSUE }),
-    teamRoleLine([viewAnyPermission(TEAM_EXAMPLE.table)]),
+    teamRoleLine([viewAnyPermission(TEAM_EXAMPLE.resource)]),
     formatMessage('charts.install.team_data_only'),
   ].join('\n')
 }

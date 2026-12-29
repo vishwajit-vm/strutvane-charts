@@ -202,9 +202,9 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
     // the row filter).
     const readable = intersect(
       await readableFields(options.permissions, actor, metric.permission),
-      metric.permission === metric.model.table
+      metric.permission === metric.modelResource
         ? undefined
-        : await readableFields(options.permissions, actor, metric.model.table),
+        : await readableFields(options.permissions, actor, metric.modelResource),
     )
     const view = narrowMetric(metric, readable)
     if (view === undefined) throw hiddenProblem(actor)

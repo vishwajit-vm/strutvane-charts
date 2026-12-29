@@ -10,11 +10,12 @@
 
 /**
  * The permission that shows a metric: `<resource>.viewAny`, where the resource is the metric's
- * `permission` option or its model's table. A chart is a list-level read, so it needs the same
+ * `permission` option or its model's resource name (`Invoice` → `invoice`, as the framework's
+ * CRUD API names it). A chart is a list-level read, so it needs the same
  * permission as the resource's list.
  *
  * @example
- * viewAnyPermission('invoices') // 'invoices.viewAny'
+ * viewAnyPermission('invoice') // 'invoice.viewAny'
  */
 export function viewAnyPermission(resource: string): `${string}.viewAny` {
   return `${resource}.viewAny`
