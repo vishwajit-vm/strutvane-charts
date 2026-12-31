@@ -39,7 +39,7 @@ const TITLES: Readonly<Record<ChartsProblemCode, string>> = Object.freeze({
   unauthenticated: 'Unauthenticated',
   validation_failed: 'Validation failed',
   method_not_allowed: 'Method not allowed',
-  payload_too_large: 'Too many records',
+  payload_too_large: 'Too many groups or records',
   rate_limited: 'Too many requests',
   internal_error: 'Internal error',
 })

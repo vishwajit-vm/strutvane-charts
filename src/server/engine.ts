@@ -9,22 +9,49 @@
  *   two-valued, NULL-safe), so a chart never counts a row the list screen would not show;
  * - request filters through `filter()`, which checks names against the schema and binds values.
  *
- * The 0.2 query builder has no `GROUP BY` and no column list, so grouping happens here, in
- * JavaScript, over the rows the builder returns: bounded by the date range (pushed down to SQL),
- * and by `maxRows` (default {@link DEFAULT_MAX_ROWS}); a larger result is refused with a 422 that
- * says to narrow the range, never truncated silently. Each row is read for
- * {@link neededColumns} only (the group, the split and the aggregated field), straight from the
- * model's attributes: no other column's value enters the computation, and no row is serialised.
- * The database still sends whole rows until the builder can select columns; the load limits in
- * `limiter.ts` and the result cache bound what that costs. Ungrouped counts use the builder's `count()` and scale to
- * any table. Doing the bucketing in JavaScript also makes every engine agree by construction
- * (spike 16's findings 1–3: time zones, week starts, NULL ordering). When the framework gains
- * aggregate push-down, only this file changes.
+ * **Grouping happens in the database** (framework 0.5 `aggregate()`, RFC-0014): one statement
+ * groups by the date bucket (`bucket(column, interval)`: UTC, weeks from Monday, exactly as
+ * `shared/calendar.ts` buckets) or the category, plus the split, and returns per group the row
+ * count, the non-NULL count and the sum, smallest or largest value. Every scope above is part of
+ * the same statement's WHERE (RFC-0014 invariant S), so it applies before grouping. The partial
+ * aggregates become {@link Accumulator}s (`Accumulator.fromPartial`), and the ordering, the top N
+ * with "other", privacy folding and suppression stay here, unchanged, so the result is the same
+ * as grouping the rows in JavaScript (the equivalence tests compare both on real engines).
+ *
+ * Why the ranking stays in JavaScript (all groups are fetched, never a SQL top N): the ranked
+ * order uses {@link compareKeys} as its tie-break (ids by value at any size), a privacy metric
+ * folds small groups before the cut and orders by key, and "other" needs the folded groups'
+ * partials. The number of groups is bounded by `maxGroups` (default {@link DEFAULT_MAX_GROUPS}):
+ * more is refused with `payload_too_large` (422), never truncated.
+ *
+ * **Two cases still read rows** (as before: bounded by `maxRows`, default
+ * {@link DEFAULT_MAX_ROWS}, reading only {@link neededColumns}), because SQL can't give the same
+ * answer:
+ * - a **string group on MySQL or MariaDB**: their default collations are case- and
+ *   accent-insensitive, so `GROUP BY name` would merge "Ada", "ada" and "Adá", which charts keeps
+ *   apart on every engine (stored values are shown exactly as stored);
+ * - a metric the framework refuses to aggregate in SQL (`not_aggregatable`, raised before any
+ *   statement is sent: today an exact `sum`/`avg` of a decimal column with more than 15 digits on
+ *   SQLite, which stores decimals as floating point), so such charts keep working on a SQLite
+ *   development database.
+ *
+ * Ungrouped counts use the builder's `count()`. Cancellation: `scope.signal` goes to
+ * `withSignal()`, so a closed request stops its statement.
  *
  * @module
  */
 import type { Actor, QueryFilter } from '@strutvane/framework/contracts'
-import type { ModelBase } from '@strutvane/framework/database'
+import {
+  AggregateTooManyGroupsError,
+  bucket,
+  count,
+  isMysqlFamily,
+  type ModelBase,
+  max,
+  min,
+  OrmUsageError,
+  sum,
+} from '@strutvane/framework/database'
 import { bucketKeys, dateKey, startOfBucket } from '../shared/calendar.ts'
 import {
   type MetricPoint,
@@ -41,76 +68,73 @@ import { ChartsProblem } from './problems.ts'
 import { type AggregatePlan, isRanked } from './request.ts'
 import { type Cell, suppressSmallGroups } from './suppress.ts'
 
-/** The most rows one grouped metric reads by default (config `maxRows` raises it). */
+/** The most groups (group x split cells) one grouped metric may have by default (config `maxGroups`). */
+export const DEFAULT_MAX_GROUPS = 10_000
+
+/** The largest `maxGroups` the framework accepts (`aggregate()` refuses more). */
+export const MAX_GROUPS_LIMIT = 1_000_000
+
+/**
+ * The most rows the row path reads by default (config `maxRows`). Only used when the framework
+ * can't aggregate a metric in SQL (see the module comment).
+ */
 export const DEFAULT_MAX_ROWS = 20_000
 
 /**
- * Who is asking, and the row filter their permission allows.
+ * Who is asking, the row filter their permission allows, and the limits of one computation.
  *
  * @example
- * const scope: EngineScope = { actor, filter: { op: 'true' }, maxRows: 20_000 }
+ * const scope: EngineScope = { actor, filter: { op: 'true' }, signal: request.signal }
  */
 export interface EngineScope {
   readonly actor: Actor | null
   /** The `viewAny` row filter from the PermissionProvider. */
   readonly filter: QueryFilter
+  /** The most groups the database may return. Default {@link DEFAULT_MAX_GROUPS}. */
+  readonly maxGroups?: number
+  /** The most rows the row path may read. Default {@link DEFAULT_MAX_ROWS}. */
   readonly maxRows?: number
+  /** Cancels the computation's statements (a request's `signal`). */
+  readonly signal?: AbortSignal
 }
 
 type Query = ReturnType<typeof ModelBase.query>
 
+/** The cells of one computation: group key → series key → running aggregate. */
+interface Cells {
+  readonly groups: Map<string, Map<string, Accumulator>>
+  readonly groupsSeen: Set<string>
+  readonly seriesSeen: Set<string>
+}
+
 /**
- * Compute a metric. Throws {@link ChartsProblem} `payload_too_large` when more than `maxRows`
- * rows match; any other error (tenancy, a broken policy) propagates for the handler to map.
+ * Compute a metric. Throws {@link ChartsProblem} `payload_too_large` when there are more than
+ * `maxGroups` groups (or, on the row path, more than `maxRows` rows); any other error (tenancy,
+ * a broken policy, a cancelled request) propagates for the handler to map.
  *
  * @example
- * const result = await computeMetric(plan, { actor, filter })
+ * const result = await computeMetric(plan, { actor, filter, signal: request.signal })
  */
 export async function computeMetric(
   plan: AggregatePlan,
   scope: EngineScope,
 ): Promise<MetricResult> {
-  const query = scopedQuery(plan, scope)
   const metric = plan.metric
   const field = metric.field
   const newAcc = (): Accumulator =>
     new Accumulator(field?.scale ?? 0, field !== undefined && field.kind === 'double')
 
-  const groups = new Map<string, Map<string, Accumulator>>()
-  const seriesSeen = new Set<string>()
-  const groupsSeen = new Set<string>()
+  const cells: Cells = { groups: new Map(), groupsSeen: new Set(), seriesSeen: new Set() }
+  const { groups, groupsSeen, seriesSeen } = cells
 
   if (plan.group === undefined && metric.fn === 'count') {
     // Ungrouped count: one COUNT(*) through the builder, whatever the table size.
-    const total = await query.count()
+    const total = await scopedQuery(plan, scope).count()
     const acc = newAcc()
     acc.rows = total
     groups.set(TOTAL_KEY, new Map([[VALUE_SERIES, acc]]))
   } else {
-    const maxRows = scope.maxRows ?? DEFAULT_MAX_ROWS
-    const rows = await query.limit(maxRows + 1).get()
-    if (rows.length > maxRows) throw new ChartsProblem('payload_too_large')
-    const columns = neededColumns(plan)
-    for (const row of rows) {
-      const json = readColumns(row, columns)
-      const groupKey = plan.group === undefined ? TOTAL_KEY : keyOf(plan, plan.group.column, json)
-      if (groupKey === undefined) continue
-      const seriesKey =
-        metric.splitBy === undefined ? VALUE_SERIES : categoryKey(json[metric.splitBy.name])
-      groupsSeen.add(groupKey)
-      seriesSeen.add(seriesKey)
-      let cells = groups.get(groupKey)
-      if (cells === undefined) {
-        cells = new Map()
-        groups.set(groupKey, cells)
-      }
-      let acc = cells.get(seriesKey)
-      if (acc === undefined) {
-        acc = newAcc()
-        cells.set(seriesKey, acc)
-      }
-      acc.add(field === undefined ? null : json[field.name])
-    }
+    await collect(plan, scope, cells, newAcc)
   }
 
   const seriesKeys =
@@ -195,9 +219,212 @@ function readColumns(row: object, columns: readonly string[]): Readonly<Record<s
   return out
 }
 
+/**
+ * Fill `cells`: from SQL partial aggregates, or from the rows when SQL can't give the same answer
+ * (a string group on MySQL/MariaDB), or when the framework can't aggregate this metric in SQL
+ * (`not_aggregatable`, raised before any statement is sent, so nothing was collected yet).
+ */
+async function collect(
+  plan: AggregatePlan,
+  scope: EngineScope,
+  cells: Cells,
+  newAcc: () => Accumulator,
+): Promise<void> {
+  if (groupsByCollation(plan)) return collectFromRows(plan, scope, cells, newAcc)
+  try {
+    await collectFromSql(plan, scope, cells, newAcc)
+  } catch (error) {
+    if (error instanceof AggregateTooManyGroupsError)
+      throw new ChartsProblem('payload_too_large', [], { cause: error })
+    if (!(error instanceof OrmUsageError && error.code === 'not_aggregatable')) throw error
+    await collectFromRows(plan, scope, cells, newAcc)
+  }
+}
+
+/**
+ * Would SQL grouping follow the column's collation rather than the stored value? Only for a
+ * string group on MySQL or MariaDB (case- and accent-insensitive by default). Enum, boolean,
+ * foreign id and date groups compare equal values only, on every engine.
+ *
+ * @example
+ * groupsByCollation(planRequest(byAuthor, params, now)) // true on MySQL, false on PostgreSQL
+ */
+export function groupsByCollation(plan: AggregatePlan): boolean {
+  if (!isOpenCategory(plan.group?.column)) return false
+  return isMysqlFamily(plan.metric.model.connection().grammar.dialect)
+}
+
+/** Result aliases of the grouped statement (lower snake case, as `aggregate()` requires). */
+const GROUP = 'grp'
+const SERIES = 'series'
+const ROWS = 'row_count'
+const VALUES = 'value_count'
+const VALUE = 'value'
+
+/**
+ * One `aggregate()` statement: by the group (a UTC bucket for dates) and the split; per group the
+ * rows, and for a field metric the non-NULL values and the sum (sum, avg), min or max. Groups
+ * whose date is NULL are left out, as rows without a date were.
+ */
+async function collectFromSql(
+  plan: AggregatePlan,
+  scope: EngineScope,
+  cells: Cells,
+  newAcc: () => Accumulator,
+): Promise<void> {
+  const metric = plan.metric
+  const group = plan.group
+  const field = metric.field
+  const by: Record<string, unknown> = {}
+  if (group !== undefined) {
+    if (group.column.role === 'date') {
+      // Without an interval no row has a bucket (and no bucket is listed): nothing to read.
+      if (plan.interval === undefined) return
+      by[GROUP] = bucket(group.column.name, plan.interval, { timeZone: 'UTC' })
+    } else {
+      by[GROUP] = group.column.name
+    }
+  }
+  if (metric.splitBy !== undefined) by[SERIES] = metric.splitBy.name
+  const values: Record<string, unknown> = { [ROWS]: count() }
+  if (field !== undefined && metric.fn !== 'count') {
+    values[VALUES] = count(field.name)
+    values[VALUE] =
+      metric.fn === 'min'
+        ? min(field.name)
+        : metric.fn === 'max'
+          ? max(field.name)
+          : sum(field.name) // avg too: divided here, exactly as the row path divides
+  }
+  const rows = await aggregateRows(
+    scopedQuery(plan, scope),
+    {
+      ...(group === undefined && metric.splitBy === undefined ? {} : { by }),
+      values,
+    },
+    scope.maxGroups ?? DEFAULT_MAX_GROUPS,
+  )
+  const scale = field?.scale ?? 0
+  const float = field !== undefined && field.kind === 'double'
+  for (const row of rows) {
+    const rowCount = numberOf(row[ROWS])
+    // An ungrouped statement answers one row on an empty set; grouped ones never have 0 rows.
+    if (rowCount === 0) continue
+    const groupKey = group === undefined ? TOTAL_KEY : keyOf(plan, group.column, row[GROUP])
+    if (groupKey === undefined) continue
+    const seriesKey = metric.splitBy === undefined ? VALUE_SERIES : categoryKey(row[SERIES])
+    const fn = metric.fn
+    const partial = Accumulator.fromPartial(scale, float, {
+      rows: rowCount,
+      count: numberOf(row[VALUES]),
+      ...(fn === 'sum' || fn === 'avg' ? { sum: row[VALUE] } : {}),
+      ...(fn === 'min' ? { min: row[VALUE] } : {}),
+      ...(fn === 'max' ? { max: row[VALUE] } : {}),
+    })
+    // merge, not set: stored text spelling a reserved key folds several groups into "other".
+    cellAt(cells, groupKey, seriesKey, newAcc).merge(partial)
+  }
+}
+
+/**
+ * The row path: read the matching rows (at most `maxRows`, more is refused) for
+ * {@link neededColumns} only, and add each row to its cell.
+ */
+async function collectFromRows(
+  plan: AggregatePlan,
+  scope: EngineScope,
+  cells: Cells,
+  newAcc: () => Accumulator,
+): Promise<void> {
+  const metric = plan.metric
+  const field = metric.field
+  const maxRows = scope.maxRows ?? DEFAULT_MAX_ROWS
+  const rows = await scopedQuery(plan, scope)
+    .limit(maxRows + 1)
+    .get()
+  if (rows.length > maxRows) throw new ChartsProblem('payload_too_large')
+  const columns = neededColumns(plan)
+  for (const row of rows) {
+    const json = readColumns(row, columns)
+    const groupKey =
+      plan.group === undefined
+        ? TOTAL_KEY
+        : keyOf(plan, plan.group.column, json[plan.group.column.name])
+    if (groupKey === undefined) continue
+    const seriesKey =
+      metric.splitBy === undefined ? VALUE_SERIES : categoryKey(json[metric.splitBy.name])
+    cellAt(cells, groupKey, seriesKey, newAcc).add(field === undefined ? null : json[field.name])
+  }
+}
+
+/** The accumulator of one cell, created on first use; records the keys as seen. */
+function cellAt(
+  cells: Cells,
+  groupKey: string,
+  seriesKey: string,
+  newAcc: () => Accumulator,
+): Accumulator {
+  cells.groupsSeen.add(groupKey)
+  cells.seriesSeen.add(seriesKey)
+  let series = cells.groups.get(groupKey)
+  if (series === undefined) {
+    series = new Map()
+    cells.groups.set(groupKey, series)
+  }
+  let acc = series.get(seriesKey)
+  if (acc === undefined) {
+    acc = newAcc()
+    series.set(seriesKey, acc)
+  }
+  return acc
+}
+
+/** A count the framework returned (a safe whole number); anything else is refused. */
+function numberOf(value: unknown): number {
+  if (value === undefined || value === null) return 0
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value
+  throw new TypeError('The database returned a chart count in an unexpected format.')
+}
+
+/**
+ * The spec `aggregate()` takes, with names chosen at run time. Every name here comes from the
+ * metric definition, checked against the schema at boot (`columns.ts`: hidden, secret, id and
+ * tenant columns are never usable) and narrowed to the actor's readable fields (`fields.ts`);
+ * the framework checks every name again against its snapshot before any SQL exists.
+ */
+interface RuntimeAggregateSpec {
+  readonly by?: Readonly<Record<string, unknown>>
+  readonly values: Readonly<Record<string, unknown>>
+}
+
+/** `aggregate()` as a builder offers it to names checked at run time. */
+interface RuntimeAggregate {
+  aggregate(
+    spec: RuntimeAggregateSpec,
+    options: { readonly maxGroups: number },
+  ): Promise<readonly Readonly<Record<string, unknown>>[]>
+}
+
+/**
+ * Run `aggregate()` with run-time names. The builder's static types only accept column names
+ * known at compile time (from the app's generated table types), which a library can't have, and
+ * the framework has no run-time-name entry yet (RFC-0014 §1 `Model.column()`, not shipped): the
+ * call is widened here, in this one place, and the framework re-checks every name, unit and
+ * alias at run time (RFC-0014 §3).
+ */
+function aggregateRows(
+  query: Query,
+  spec: RuntimeAggregateSpec,
+  maxGroups: number,
+): Promise<readonly Readonly<Record<string, unknown>>[]> {
+  const runtime = query as unknown as RuntimeAggregate
+  return runtime.aggregate(spec, { maxGroups })
+}
+
 /** The builder query with every scope applied: tenant (by the ORM), policy, range, filters. */
 function scopedQuery(plan: AggregatePlan, scope: EngineScope): Query {
   const query = plan.metric.model.query()
+  if (scope.signal !== undefined) query.withSignal(scope.signal)
   query.wherePolicy(scope.filter, { actor: scope.actor })
   if (plan.range !== undefined && plan.rangeColumn !== undefined) {
     const column = plan.rangeColumn
@@ -213,13 +440,11 @@ function bound(column: ChartColumn, at: Date): unknown {
   return column.kind === 'date' ? dateKey(at) : at
 }
 
-/** The group key of a row, or `undefined` when its date is missing (outside every bucket). */
-function keyOf(
-  plan: AggregatePlan,
-  column: ChartColumn,
-  json: Readonly<Record<string, unknown>>,
-): string | undefined {
-  const value = json[column.name]
+/**
+ * The group key of a stored value (a row's, or a group key the database returned), or
+ * `undefined` when it is a missing date (outside every bucket).
+ */
+function keyOf(plan: AggregatePlan, column: ChartColumn, value: unknown): string | undefined {
   if (column.role === 'date') {
     const date = toDate(value)
     if (date === undefined || plan.interval === undefined) return undefined

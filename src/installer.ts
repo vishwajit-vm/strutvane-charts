@@ -74,7 +74,9 @@ export default defineConfig((env) => ({
   path: '/api/_charts',
   /** Cache each result this many seconds, per tenant, user and request. 0 turns caching off. */
   cacheTtl: env.integer('CHARTS_CACHE_TTL', 60),
-  /** The most rows one grouped chart may read; above it the chart asks for a shorter period. */
+  /** The most groups one chart may have; above it the chart asks for a shorter period. */
+  maxGroups: 10_000,
+  /** The most rows a chart grouped from rows may read (string groups on MySQL, big decimals on SQLite). */
   maxRows: 20_000,
   /** Chart requests one user may make per minute (false: no limit). */
   rateLimit: 60,

@@ -11,7 +11,7 @@
 | | |
 |---|---|
 | Package | `@strutvane/charts` (`0.1.x`) |
-| Needs | `@strutvane/framework` 0.4 or 0.5 (peer); `react` `^19.2.0` is an optional peer for the widgets to come |
+| Needs | `@strutvane/framework` 0.5 (peer: `^0.5.0`, for its SQL aggregates); `react` `^19.2.0` is an optional peer for the widgets to come |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
 | Docs | https://strutvane-docs.vercel.app/ |
 | License | MIT |
@@ -21,6 +21,15 @@ It installs itself into a Strutvane app with `node strut add charts`, which inst
 ## How a chart is computed
 
 A metric (`defineMetric` in `app/charts/metrics.ts`) fixes the model, the function, the fields and the possible groupings. The browser only names a metric and picks among the options the metric allows. Every read goes through the framework's query builder, so the tenant scope, soft deletes and the user's `<resource>.viewAny` row filter apply to every number.
+
+**Grouping happens in the database.** A grouped chart is one `aggregate()` statement through the framework's query builder (framework 0.5, RFC-0014): grouped by the time bucket (UTC, weeks start on Monday) or the category, plus the split, with the row count and the sum, minimum or maximum per group. The scopes above are part of the same statement, so they apply before grouping. Sums of integer and decimal columns are exact (the database returns them as text). Ordering, the top `limit` with `__other__`, privacy folding and suppression then run in charts, exactly as before; the answers are the same as when charts grouped the rows itself (an equivalence test compares both on SQLite, PostgreSQL and MySQL).
+
+Two cases still read the rows (only the grouping, split and aggregated columns, at most `maxRows`):
+
+- **a string group on MySQL or MariaDB**: their default collations compare `Ada`, `ada` and `Adá` as equal, so SQL grouping would merge values that charts keeps apart;
+- **`sum` or `avg` of a decimal with more than 15 digits on SQLite**: SQLite stores decimals as floating point, so the framework refuses an exact sum there. PostgreSQL and MySQL aggregate it in SQL.
+
+A closed request cancels its statement (the request's `AbortSignal` goes to the query builder).
 
 ## Grouping
 
@@ -99,16 +108,17 @@ Comparing two answers could otherwise isolate a few people: "the last 30 days" a
 
 ## Load limits
 
-The 0.2 query builder has no `GROUP BY` and no column list, so grouped metrics read rows and bucket them in JavaScript. To keep that bounded:
+Grouped metrics are aggregated in the database; what comes back is bounded, and so is how often it runs:
 
 | Setting (`config/charts.ts`) | Default | What it does |
 |---|---|---|
-| `maxRows` | 20,000 | Most rows one grouped metric may read; above it the chart answers 422 and asks for a shorter period. Never truncated silently. |
+| `maxGroups` | 10,000 | Most groups (group × split cells, counted before the top `limit`) one grouped metric may have; above it the chart answers 422 and asks for a shorter period. Never truncated silently. 1 to 1,000,000. |
+| `maxRows` | 20,000 | Most rows a metric computed from rows may read (the two cases above); above it, the same 422. |
 | `rateLimit` | 60 | Chart and manifest requests per user (and tenant) per minute. Beyond it: 429 with `Retry-After`. `false` turns it off. |
 | `maxConcurrent` | 4 | Computations running at once in one process; more get 429 with `Retry-After: 1`. |
 | `cacheTtl` | 60 | Seconds a result is cached per tenant, user, field rules and request, when the app has a cache store. 0 turns it off. |
 
-Only the columns a computation needs (the grouping, the split and the aggregated field) are read from each row; no other column's value enters the computation. The database still sends whole rows until the framework's query builder can select columns. The limits are per process: with several processes, put the framework's rate-limiter middleware in front for a shared quota.
+When rows are read, only the columns a computation needs (the grouping, the split and the aggregated field) are taken from each row; no other column's value enters the computation (the database still sends whole rows there). The limits are per process: with several processes, put the framework's rate-limiter middleware in front for a shared quota.
 
 ## Local development without a PermissionProvider
 

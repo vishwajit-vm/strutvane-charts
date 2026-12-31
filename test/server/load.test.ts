@@ -4,7 +4,12 @@
  */
 import { type Connection, runWithTenant } from '@strutvane/framework/database'
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
-import { computeMetric, DEFAULT_MAX_ROWS, neededColumns } from '../../src/server/engine.ts'
+import {
+  computeMetric,
+  DEFAULT_MAX_GROUPS,
+  DEFAULT_MAX_ROWS,
+  neededColumns,
+} from '../../src/server/engine.ts'
 import { createChartsHandler, DEFAULT_CACHE_TTL } from '../../src/server/handler.ts'
 import {
   createConcurrencyGate,
@@ -115,13 +120,14 @@ describe('load limits (sqlite)', () => {
       expect(text).not.toContain('private remark')
     })
 
-    test('the default row cap is 20,000 and a larger result is refused, not truncated', async () => {
+    test('the default group cap is 10,000 and more groups are refused, not truncated', async () => {
+      expect(DEFAULT_MAX_GROUPS).toBe(10_000)
       expect(DEFAULT_MAX_ROWS).toBe(20_000)
       const handler = createChartsHandler({
         metrics: [revenue],
         permissions: permissions(),
         now: () => NOW,
-        maxRows: 1,
+        maxGroups: 1,
         rateLimit: false,
       })
       const answer = await call(handler, '/metrics/invoices.revenue', ctx)
@@ -213,7 +219,7 @@ describe('load limits (sqlite)', () => {
         now: () => NOW,
         rateLimit: false,
         maxConcurrent: 1,
-        maxRows: 1,
+        maxGroups: 1,
       })
       expect((await call(handler, '/metrics/invoices.revenue', ctx)).status).toBe(422)
       expect((await call(handler, '/metrics/invoices.revenue', ctx)).status).toBe(422)

@@ -20,7 +20,8 @@
  *    is unreadable is hidden like an unknown name; groupings and filters are narrowed.
  * 5. **Request budget → 429** (`limiter.ts`): per actor and tenant, with `Retry-After`.
  * 6. **Validation → 422** with every issue at once.
- * 7. **Compute**, as the request's tenant, through the query builder (`engine.ts`), at most
+ * 7. **Compute**, as the request's tenant, through the query builder (`engine.ts`: grouped in
+ *    the database, at most `maxGroups` groups, cancelled when the request closes), at most
  *    `maxConcurrent` at once per process (more → 429); results are cached for `cacheTtl` seconds
  *    when a cache is given (default {@link DEFAULT_CACHE_TTL}).
  *
@@ -58,7 +59,7 @@ import {
   normaliseParams,
 } from './cache.ts'
 import { isOpenCategory } from './columns.ts'
-import { computeMetric, DEFAULT_MAX_ROWS } from './engine.ts'
+import { computeMetric, DEFAULT_MAX_GROUPS, DEFAULT_MAX_ROWS, MAX_GROUPS_LIMIT } from './engine.ts'
 import { fieldsKey, narrowMetric, readableFields } from './fields.ts'
 import {
   createConcurrencyGate,
@@ -97,7 +98,16 @@ export interface ChartsHandlerOptions {
    * {@link DEFAULT_CACHE_TTL}; 0 turns caching off. Only used when `cache` is given.
    */
   readonly cacheTtl?: number
-  /** The most rows one grouped metric may read. Default {@link DEFAULT_MAX_ROWS}. */
+  /**
+   * The most groups (group x split cells) one grouped metric may have; more is a 422, never a
+   * truncated chart. Default {@link DEFAULT_MAX_GROUPS}.
+   */
+  readonly maxGroups?: number
+  /**
+   * The most rows a metric computed from rows may read: a string group on MySQL/MariaDB, or an
+   * exact sum of a decimal over 15 digits on SQLite (see `engine.ts`). Default
+   * {@link DEFAULT_MAX_ROWS}.
+   */
   readonly maxRows?: number
   /**
    * Chart requests one actor (per tenant) may make, or `false` for no budget. Default
@@ -184,6 +194,12 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
       ? undefined
       : createRateLimiter(options.rateLimit ?? DEFAULT_RATE_LIMIT, () => now().getTime())
   const gate = createConcurrencyGate(options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT)
+  const maxGroups = options.maxGroups ?? DEFAULT_MAX_GROUPS
+  // The framework's own bounds for maxGroups: refused at boot, not on the first request.
+  if (!Number.isSafeInteger(maxGroups) || maxGroups < 1 || maxGroups > MAX_GROUPS_LIMIT)
+    throw new TypeError(
+      `createChartsHandler: maxGroups must be a whole number from 1 to 1000000; got ${String(maxGroups)}.`,
+    )
 
   /**
    * `viewAny`, the row filter and the readable fields. Throws {@link hiddenProblem} without
@@ -332,7 +348,10 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
             computeMetric(plan, {
               actor: context.actor,
               filter,
+              maxGroups,
               maxRows: options.maxRows ?? DEFAULT_MAX_ROWS,
+              // A closed request stops its statements (RFC-0014 §4).
+              signal: request.signal,
             }),
           ),
       )

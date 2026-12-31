@@ -2,11 +2,11 @@
  * Grouping by a string column on real MySQL 8.4 and PostgreSQL 18 servers: the same numbers as
  * node:sqlite and PGlite (`test/server/strings.test.ts`), through the framework's query builder.
  *
- * Why real servers: the grouping happens in JavaScript over the values each driver returns, so
- * what matters is that every driver hands back the stored text unchanged. MySQL's default
- * collation (`utf8mb4_0900_ai_ci`) treats `Ada`, `ada` and `Adá` as equal in SQL comparisons;
- * charts must still keep them apart, exactly as on the other engines, and never merge two
- * tenants' rows.
+ * Why real servers: MySQL's default collation (`utf8mb4_0900_ai_ci`) treats `Ada`, `ada` and
+ * `Adá` as equal in SQL comparisons, so a SQL `GROUP BY name` would merge them; charts must still
+ * keep them apart, exactly as on the other engines (string groups read rows on MySQL/MariaDB;
+ * every other group is aggregated in SQL there too), and never merge two tenants' rows. The last
+ * test compares the SQL aggregate path with the 0.1.3 row engine on both servers.
  *
  * Each server is a throwaway container with a unique name, bound to 127.0.0.1 on a random port
  * and removed afterwards (also on failure). No Docker files are written (ADR-0006). Without
@@ -15,10 +15,18 @@
  */
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { Connection, connectMysqlFamily, pgDriver, sql } from '@strutvane/framework/database'
+import {
+  Connection,
+  connectMysqlFamily,
+  pgDriver,
+  runWithTenant,
+  sql,
+} from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
+import { computeMetric } from '../../src/server/engine.ts'
 import { createChartsHandler } from '../../src/server/handler.ts'
-import { defineMetric } from '../../src/server/metric.ts'
+import { defineMetric, resolveMetric } from '../../src/server/metric.ts'
+import { planRequest } from '../../src/server/request.ts'
 import {
   openPostsOn,
   Post,
@@ -30,6 +38,7 @@ import {
   USER,
 } from '../support/fixture.ts'
 import { call, NOW, result, values } from '../support/http.ts'
+import { computeMetric as legacyComputeMetric } from '../support/legacy-engine.ts'
 
 function docker(...args: string[]): string {
   return execFileSync('docker', args, {
@@ -291,5 +300,52 @@ describe.skipIf(!available).each(ENGINES)('string groups on $label', (engine) =>
     expect(scores.data.map((point) => point.key)).toEqual(['Ada', '__other__', '__none__'])
     expect(JSON.stringify(scores)).not.toMatch(/Grace|Linus|Ken/)
     expect(scores.meta.openKeys).toBe(true)
+  })
+
+  test('the SQL aggregate path answers what the 0.1.3 row engine answered', async () => {
+    const metrics = [
+      byAuthor,
+      top2,
+      views,
+      privateByName,
+      privateScore,
+      defineMetric({
+        name: 'posts.equivalence',
+        model: Post,
+        aggregate: { fn: 'avg', field: 'score' },
+        groupBy: ['published', { field: 'created_at', interval: 'week' }, 'name'],
+        dateField: 'created_at',
+      }),
+      ...(['sum', 'min', 'max'] as const).map((fn) =>
+        defineMetric({
+          name: `posts.${fn}`,
+          model: Post,
+          aggregate: { fn, field: 'views' },
+          groupBy: ['published', { field: 'created_at', interval: 'day' }],
+          dateField: 'created_at',
+        }),
+      ),
+    ]
+    const queries = ['', 'groupBy=published', 'groupBy=created_at&interval=month', 'limit=3']
+    const scope = { actor: USER, filter: { op: 'true' } } as const
+    let compared = 0
+    for (const metric of metrics) {
+      const resolved = resolveMetric(metric)
+      for (const query of queries) {
+        let plan: ReturnType<typeof planRequest>
+        try {
+          plan = planRequest(resolved, new URLSearchParams(query), NOW)
+        } catch {
+          continue // not a choice this metric offers (privacy metrics take none)
+        }
+        const [now, before] = await runWithTenant(TENANT_A, async () => [
+          await computeMetric(plan, scope),
+          await legacyComputeMetric(plan, scope),
+        ])
+        expect(now, `${metric.name}?${query}`).toEqual(before)
+        compared += 1
+      }
+    }
+    expect(compared).toBe(20)
   })
 })

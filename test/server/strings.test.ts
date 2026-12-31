@@ -6,7 +6,7 @@
  * checks in `test/integration/`):
  * - the lead's exact metric answers the top N values, the rest in "other", NULL as "none";
  * - `limit` (definition and request) bounds the top N; ties are in key order;
- * - sums and averages per value; `maxRows` still refuses instead of truncating;
+ * - sums and averages per value; `maxGroups` refuses instead of truncating;
  * - stored text that spells a reserved key never poses as that group;
  * - with privacy, a value backed by fewer than k rows is never named (folded into "other"), for
  *   string and relation groups alike, and the cells left are suppressed as before;
@@ -206,13 +206,13 @@ describe.each(ENGINES)('string groups on %s', (engine) => {
     })
   })
 
-  test('maxRows is still a 422, never a truncated answer', async () => {
+  test('maxGroups is a 422, never a truncated answer (counted before the top N)', async () => {
     const small = createChartsHandler({
       metrics,
       permissions: permissions(),
       now: () => NOW,
       rateLimit: false,
-      maxRows: 5,
+      maxGroups: 3,
     })
     const answer = await call(small, '/metrics/posts.top2', { actor: USER, tenantId: TENANT_A })
     expect(answer.status).toBe(422)
