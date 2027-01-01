@@ -88,7 +88,13 @@ export default defineConfig((env) => ({
 /** `app/charts/metrics.ts` when the app has the skeleton's `User` model. */
 export const METRICS_TEMPLATE: string = `// Your chart metrics: what the server may compute for dashboards.
 // A metric fixes the model, the function and the groupings; a widget only picks a metric by name.
-// Charts read through the query builder, so the tenant scope and the ${viewAnyPermission(USERS_EXAMPLE.table)} permission apply.
+// Charts read through the query builder, so the tenant scope, the ${viewAnyPermission(USERS_EXAMPLE.table)} permission
+// and the model's policy (app/policies/user.policy.ts: viewAny, viewScope) apply.
+//
+// Users: app/policies/user.policy.ts lets nobody list users, admins included, so this chart stays
+// hidden until you allow it there yourself: add viewAny(user) and viewScope(user) returning
+// hasAdminRole(user) (from @strutvane/framework). That rule then applies wherever the policy is
+// checked, not only to charts.
 import { defineMetric, type Metric } from '@strutvane/charts/server'
 import { User } from '../models/user.ts'
 
@@ -116,8 +122,9 @@ export const metrics: readonly Metric[] = []
 
 /** `app/providers/charts.provider.ts`: the charts provider, with the app's metrics. */
 export const PROVIDER_TEMPLATE = `// The charts provider, with your metrics (app/charts/metrics.ts).
-// Settings are in config/charts.ts; who may see a chart is your PermissionProvider's
-// <resource>.viewAny (e.g. users.viewAny), with its row filter applied.
+// Settings are in config/charts.ts. A user sees a chart with both your PermissionProvider's
+// <resource>.viewAny (e.g. users.viewAny) and the model's policy (app/policies/<model>.policy.ts):
+// its viewAny must allow, and its viewScope picks the rows. No policy: no chart.
 import { createChartsProvider } from '@strutvane/charts/provider'
 import { metrics } from '../charts/metrics.ts'
 
@@ -212,7 +219,7 @@ export const installer: DevkitInstaller = defineInstaller({
     await writeOnce(ctx, INSTALL_PATHS.provider, PROVIDER_TEMPLATE)
     await registerProvider(ctx)
     ctx.log.info(
-      `Charts are served at /api/_charts. Add metrics in ${INSTALL_PATHS.metrics}; a metric is visible to users with <resource>.viewAny.`,
+      `Charts are served at /api/_charts. Add metrics in ${INSTALL_PATHS.metrics}; a metric is visible to users with <resource>.viewAny whom the model's policy allows (viewAny, and viewScope for the rows).`,
     )
     // Last, so it is only printed once every step above succeeded (vishwajit-vm/strutvane-auth#29).
     ctx.log.info(teamGrantsMessage(hasUser ? USERS_EXAMPLE : undefined))

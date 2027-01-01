@@ -34,6 +34,7 @@ import {
   USER,
 } from '../support/fixture.ts'
 import { call, issueCodes, NOW, result, values } from '../support/http.ts'
+import { OPEN_POLICIES } from '../support/policies.ts'
 
 /** The lead's metric, exactly as written (dateField defaults to created_at). */
 const byAuthor = defineMetric({
@@ -113,6 +114,7 @@ async function seedAtNow(tenant: string, rows: Parameters<typeof seedPosts>[1]):
 describe.each(ENGINES)('string groups on %s', (engine) => {
   let connection: Connection
   const handler = createChartsHandler({
+    policies: OPEN_POLICIES,
     metrics,
     permissions: permissions(),
     now: () => NOW,
@@ -208,6 +210,7 @@ describe.each(ENGINES)('string groups on %s', (engine) => {
 
   test('maxGroups is a 422, never a truncated answer (counted before the top N)', async () => {
     const small = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics,
       permissions: permissions(),
       now: () => NOW,
@@ -284,6 +287,7 @@ describe.each(ENGINES)('string groups on %s', (engine) => {
 
   test('field rules: an unreadable string group is narrowed away like any other field', async () => {
     const narrow = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [viewsByName],
       permissions: permissions({ readable: ['views', 'published'] }),
       now: () => NOW,

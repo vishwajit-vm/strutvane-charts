@@ -3,7 +3,8 @@
  * HTTP layer drives them): access without a PermissionProvider (local development: this computer
  * only), the settings, the cache wiring and the metrics token.
  */
-import { CacheManagerToken } from '@strutvane/framework'
+import { tmpdir } from 'node:os'
+import { CacheManagerToken, PolicyRegistry, PolicyRegistryToken } from '@strutvane/framework'
 import type {
   HttpRequestHookPayload,
   Logger,
@@ -25,6 +26,7 @@ import chartsProvider, {
 } from '../src/provider.ts'
 import { defineMetric } from '../src/server/metric.ts'
 import { Invoice, openEngine, Post, permissions, TENANT_A, USER } from './support/fixture.ts'
+import { OPEN_POLICY } from './support/policies.ts'
 
 const count = defineMetric({
   name: 'invoices.count',
@@ -53,6 +55,8 @@ async function boot(
   options: ChartsProviderOptions & {
     readonly charts?: Record<string, unknown>
     readonly bind?: (app: ReturnType<typeof createApp>) => void
+    /** `none`: no policy for the test models; `unbound`: no registry at all (both deny). */
+    readonly policies?: 'none' | 'unbound'
   } = {},
 ): Promise<Booted> {
   const app = createApp({
@@ -77,6 +81,13 @@ async function boot(
     flush: async () => undefined,
   }
   app.container.value(LoggerToken, quiet)
+  // The grants and the provider's wiring are under test here: the models' policies are open.
+  // (A model without a policy shows no chart: test/server/policy.test.ts.)
+  // The framework's Application binds the registry itself; this bare kernel needs one.
+  const registry = new PolicyRegistry(tmpdir(), app.container)
+  if (options.policies === undefined)
+    for (const model of [Invoice, Post]) registry.register(model, OPEN_POLICY)
+  if (options.policies !== 'unbound') app.container.value(PolicyRegistryToken, registry)
   options.bind?.(app)
   await app.boot()
   const hooks = app.make(HooksToken)
@@ -199,6 +210,30 @@ describe('charts provider', () => {
       clientAddress: '203.0.113.9',
     })
     expect(response?.status).toBe(200)
+  })
+
+  test('a metric whose model has no policy is hidden, though the permission allows it', async () => {
+    const app = await boot({
+      metrics: [count],
+      env: { APP_ENV: 'production' },
+      policies: 'none',
+      bind: (a) => a.container.value(PermissionProviderToken, permissions()),
+    })
+    const response = await app.ask('http://app.example.test/api/_charts/metrics/invoices.count')
+    expect(response?.status).toBe(404)
+    const manifest = await app.ask('http://app.example.test/api/_charts/manifest')
+    expect(((await json(manifest)) as { metrics: unknown[] }).metrics).toEqual([])
+    // No PolicyRegistry at all: hidden too, with a warning.
+    const unbound = await boot({
+      metrics: [count],
+      env: { APP_ENV: 'production' },
+      policies: 'unbound',
+      bind: (a) => a.container.value(PermissionProviderToken, permissions()),
+    })
+    expect(
+      (await unbound.ask('http://app.example.test/api/_charts/metrics/invoices.count'))?.status,
+    ).toBe(404)
+    expect(unbound.warnings.some((w) => w.startsWith('charts.no_policy_registry'))).toBe(true)
   })
 
   test('metrics come from the token when no option is given', async () => {

@@ -117,6 +117,13 @@ declare module '@strutvane/framework/database' {
       update: object
       json: object
     }
+    // A global table (no tenant column), registered by test/server/policy.test.ts only.
+    patients: {
+      row: { id: number; branch_id: number; user_id: number | null }
+      insert: { branch_id: number; user_id?: number | null }
+      update: object
+      json: object
+    }
     // The skeleton's users table, for the installer's example metric (test/grants.test.ts).
     users: {
       row: { id: number; created_at: string | null }

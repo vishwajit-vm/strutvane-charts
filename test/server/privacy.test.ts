@@ -33,6 +33,7 @@ import {
   USER,
 } from '../support/fixture.ts'
 import { call, issueCodes, result } from '../support/http.ts'
+import { OPEN_POLICIES } from '../support/policies.ts'
 
 const K = 3
 const DEPARTMENTS = ['sales', 'legal', 'eng', 'ops'] as const
@@ -119,6 +120,7 @@ describe('privacy metrics on sqlite', () => {
   const people = population()
   let today = new Date('2026-01-01T12:00:00Z')
   const handler = createChartsHandler({
+    policies: OPEN_POLICIES,
     metrics,
     permissions: permissions(),
     now: () => today,

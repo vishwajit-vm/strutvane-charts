@@ -11,6 +11,10 @@
  *   import { metrics } from '../charts/metrics.ts'
  *   app.container.value(ChartsMetricsToken, metrics)
  *   ```
+ * - **`PolicyRegistryToken`**: the app's class policies. Each metric's model policy must allow
+ *   `viewAny` and its `viewScope` narrows the rows, on top of the permission below (a role grant
+ *   carries no row rule on a table without a tenant column). A model without a policy shows no
+ *   chart. In the local no-permission mode below, policies are not asked (no one is signed in).
  * - **`PermissionProviderToken`**: `viewAny`, the row filter and the readable fields (bound by
  *   `@strutvane/auth` or any implementation). Without one, charts are open only while
  *   `APP_ENV=local` **and** only to requests from this computer (addressed to a loopback host from
@@ -43,7 +47,12 @@
  *
  * @module
  */
-import { allowAllPermissions, CacheManagerToken, denyAllPermissions } from '@strutvane/framework'
+import {
+  allowAllPermissions,
+  CacheManagerToken,
+  denyAllPermissions,
+  PolicyRegistryToken,
+} from '@strutvane/framework'
 import {
   HTTP_HOOKS,
   type HttpRequestHookPayload,
@@ -66,6 +75,7 @@ import { type ChartsHandler, createChartsHandler, DEFAULT_CACHE_TTL } from './se
 import { DEFAULT_MAX_CONCURRENT, DEFAULT_RATE_LIMIT } from './server/limiter.ts'
 import { isLocalRequest } from './server/loopback.ts'
 import { type Metric, metricSource, resolveMetric } from './server/metric.ts'
+import type { ChartsPolicies } from './server/policy.ts'
 import { printBootReport } from './server/report.ts'
 import { DEFAULT_BASE_PATH } from './shared/contract.ts'
 import { ChartsDefinitionError } from './shared/widgets.ts'
@@ -154,10 +164,15 @@ export function createChartsProvider(options: ChartsProviderOptions = {}): Provi
       )
       const access = permissionsFor(app, env, logger)
       const cache = cacheFor(app, cfg)
-      const build = (permissions: PermissionProvider): ChartsHandler =>
+      const policies = policiesFor(app, logger)
+      const build = (
+        permissions: PermissionProvider,
+        chartPolicies: ChartsPolicies,
+      ): ChartsHandler =>
         createChartsHandler({
           metrics,
           permissions,
+          policies: chartPolicies,
           basePath: cfg.path ?? DEFAULT_BASE_PATH,
           ...(logger === undefined ? {} : { logger }),
           ...(cache === undefined ? {} : { cache, cacheTtl: cfg.cacheTtl ?? DEFAULT_CACHE_TTL }),
@@ -169,9 +184,10 @@ export function createChartsProvider(options: ChartsProviderOptions = {}): Provi
               : { requests: cfg.rateLimit ?? DEFAULT_RATE_LIMIT.requests, perSeconds: 60 },
           maxConcurrent: cfg.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
         })
-      const charts = build(access.permissions)
-      // Local development without a PermissionProvider: open to this computer only.
-      const closed = access.localOnly ? build(denyAllPermissions()) : charts
+      // Local development without a PermissionProvider: open to this computer only, and then no
+      // one is signed in for a policy to ask about.
+      const charts = build(access.permissions, access.localOnly ? OPEN_LOCALLY : policies)
+      const closed = access.localOnly ? build(denyAllPermissions(), NO_POLICIES) : charts
       app.make(HooksToken).on(
         HTTP_HOOKS.request,
         async (payload, control) => {
@@ -298,6 +314,27 @@ function permissionsFor(
       'No PermissionProvider is bound, so no chart is visible (401 signed out, 404 signed in). Install @strutvane/auth or bind one.',
   })
   return { permissions: denyAllPermissions(), localOnly: false }
+}
+
+/** Every model's policy allows everything: only the local, loopback-only open mode uses it. */
+const OPEN_LOCALLY: ChartsPolicies = Object.freeze({
+  discover: async () => Object.freeze({ before: () => true }),
+})
+
+/** No model has a policy: every metric hidden. */
+const NO_POLICIES: ChartsPolicies = Object.freeze({ discover: async () => undefined })
+
+/** The app's class policies, or none with a warning (every metric is then hidden: fail closed). */
+function policiesFor(
+  app: Pick<Application, 'container' | 'make'>,
+  logger: Logger | undefined,
+): ChartsPolicies {
+  if (app.container.has(PolicyRegistryToken)) return app.make(PolicyRegistryToken)
+  logger?.warn('charts.no_policy_registry', {
+    detail:
+      "No PolicyRegistry is bound, so no chart is visible: each metric's model policy decides its rows.",
+  })
+  return NO_POLICIES
 }
 
 /** The framework cache store, when caching is on and the app has a cache. */

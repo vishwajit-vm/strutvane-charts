@@ -8,7 +8,10 @@
  *   or `127.0.0.1.nip.io` are not loopback;
  * - the **peer** (the socket's remote address, `clientAddress` in the framework's hook payload,
  *   never a forwarded header) is a loopback address. An unknown peer is not loopback: the `Host`
- *   header alone is chosen by the client, so it can't open anything.
+ *   header alone is chosen by the client, so it can't open anything;
+ * - the request carries **no proxy header** (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`). A
+ *   reverse proxy on the same machine connects from loopback and may send `Host: localhost`, so
+ *   without this rule every request it forwards from the network would look local.
  *
  * @module
  */
@@ -16,6 +19,9 @@ import { BlockList, isIP } from 'node:net'
 
 /** `localhost`, `127.0.0.1` or `[::1]`, with an optional port. Nothing else. */
 const LOOPBACK_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/i
+
+/** Headers a reverse proxy adds: a request carrying one came from elsewhere. */
+const PROXY_HEADERS = ['forwarded', 'x-forwarded-for', 'x-real-ip'] as const
 
 /** Loopback peers: `127.0.0.0/8` and `::1` (BlockList also matches `::ffff:127.x.x.x`). */
 const LOOPBACK_PEERS: BlockList = (() => {
@@ -62,6 +68,7 @@ export function isLoopbackAddress(ip: string | null | undefined): boolean {
  */
 export function isLocalRequest(request: Request, clientAddress: string | undefined): boolean {
   if (!isLoopbackAddress(clientAddress)) return false
+  for (const name of PROXY_HEADERS) if (request.headers.has(name)) return false
   const header = request.headers.get('host')
   if (header !== null && !isLoopbackHost(header)) return false
   // A Request's url is always absolute and valid (the constructor checks it).

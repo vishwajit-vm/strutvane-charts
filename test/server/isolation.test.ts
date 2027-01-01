@@ -17,6 +17,7 @@ import { defineMetric } from '../../src/server/metric.ts'
 import type { ChartsManifest } from '../../src/shared/contract.ts'
 import { Invoice, openEngine, permissions, TENANT_A, USER } from '../support/fixture.ts'
 import { call, NOW } from '../support/http.ts'
+import { OPEN_POLICIES } from '../support/policies.ts'
 
 const count = defineMetric({
   name: 'invoices.count',
@@ -66,6 +67,7 @@ describe('an invalid metric in the handler', () => {
   test('answers like an unknown name, is left out of the manifest, and is logged once', async () => {
     const logger = recordingLogger()
     const handler = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [invalid, count],
       permissions: permissions(),
       logger,
@@ -94,6 +96,7 @@ describe('an invalid metric in the handler', () => {
   test('a metric that cannot be checked is hidden, and the manifest still answers', async () => {
     const logger = recordingLogger()
     const handler = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [unknownTable, count],
       permissions: permissions(),
       logger,

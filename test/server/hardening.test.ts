@@ -48,6 +48,7 @@ import {
   Vault,
 } from '../support/fixture.ts'
 import { call, issueCodes, NOW, result, values } from '../support/http.ts'
+import { OPEN_POLICIES } from '../support/policies.ts'
 
 const SECRETS = [
   ...FRAMEWORK_SENSITIVE_NAMES,
@@ -212,6 +213,7 @@ describe.each(ENGINES)('privacy and text keys on %s', (engine) => {
     }),
   ]
   const handler = createChartsHandler({
+    policies: OPEN_POLICIES,
     metrics,
     permissions: permissions(),
     now: () => NOW,
@@ -332,6 +334,7 @@ describe.each(ENGINES)('privacy and text keys on %s', (engine) => {
     ])
     // Declared groupings carry no marker.
     const declared = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [
         defineMetric({
           name: 'posts.published',
@@ -368,6 +371,7 @@ describe('a metric that cannot be checked is re-checked only when the schema cha
       groupBy: 'internal_note',
     })
     const handler = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [invalid],
       permissions: permissions(),
       rateLimit: false,
@@ -428,6 +432,7 @@ describe('a metric whose table is missing', () => {
   test('answers exactly like an unknown name, signed in and out, and is logged once', async () => {
     const logger = recordingLogger()
     const handler = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [ghost, count],
       permissions: permissions(),
       logger,
@@ -470,6 +475,7 @@ describe('a metric whose table is missing', () => {
 
   test('the manifest counts against the request budget', async () => {
     const handler = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [ghost, count],
       permissions: permissions(),
       now: () => NOW,
@@ -512,6 +518,7 @@ describe("field rules come from the metric's own table", () => {
     }
     const asked: string[] = []
     const handler = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [metric],
       permissions: {
         ...provider,
@@ -535,6 +542,7 @@ describe("field rules come from the metric's own table", () => {
     // Neither resource allowing it closes the field, as before.
     rules['billing'] = ['status', 'customer_id', 'created_at']
     const narrowed = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [metric],
       permissions: {
         ...provider,
@@ -587,6 +595,7 @@ describe('relation keys that are not ids', () => {
     try {
       await clearTables(connection)
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [
           defineMetric({
             name: 'invoices.by-customer',
