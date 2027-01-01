@@ -14,7 +14,7 @@
 | Needs | `@strutvane/framework` 0.5 or 0.6 (peer: `^0.5.0 || ^0.6.0`, for its SQL aggregates); `react` `^19.2.0` is an optional peer for the widgets to come |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
 | Docs | https://strutvane-docs.vercel.app/ |
-| License | MIT |
+| License | MIT © Vishwajit Mall |
 
 It installs itself into a Strutvane app with `node strut add charts`, which installs the package and runs its installer. If you installed the package yourself (`npm install @strutvane/charts`), `node strut install:charts` runs the same installer (framework 0.5 or later).
 
@@ -123,3 +123,9 @@ When rows are read, only the columns a computation needs (the grouping, the spli
 ## Local development without a PermissionProvider
 
 With `APP_ENV=local` and no PermissionProvider bound, charts are open **only to requests from the same computer**: addressed to `localhost`, `127.0.0.1` or `[::1]`, from a loopback client address (the socket peer, never a forwarded header). Every other request, and every request outside `APP_ENV=local`, gets 401 (signed out) or 404 (signed in). Install `@strutvane/auth` or bind a PermissionProvider for real access rules.
+
+## Author
+
+Strutvane is created and maintained by **Vishwajit Mall** — [@vishwajitvm](https://github.com/vishwajitvm) · vishwajitmall50@gmail.com
+
+Trademarks: see [TRADEMARKS.md](TRADEMARKS.md).
