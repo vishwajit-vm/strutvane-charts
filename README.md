@@ -11,7 +11,7 @@
 | | |
 |---|---|
 | Package | `@strutvane/charts` (`0.1.x`) |
-| Needs | `@strutvane/framework` 0.5, 0.6 or 0.7 (peer: `^0.5.0 || ^0.6.0 || ^0.7.0`, for its SQL aggregates); `react` `^19.2.0` is an optional peer for the widgets to come |
+| Needs | `@strutvane/framework` 0.5, 0.6, 0.7 or 0.8 (peer: `^0.5.0 || ^0.6.0 || ^0.7.0 || ^0.8.0`, for its SQL aggregates); `react` `^19.2.0` is an optional peer for the widgets to come |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
 | Docs | https://strutvane-docs.vercel.app/ |
 | License | MIT © Vishwajit Mall |
