@@ -5,8 +5,10 @@
  * - {@link createChartsHandler}: the `GET /api/_charts/...` endpoints as a Web handler.
  * - {@link computeMetric} / {@link planRequest}: the engine, for custom routes and jobs.
  *
- * Every read goes through the framework's query builder, scoped to the tenant and the actor's
- * `viewAny` row filter.
+ * Every read goes through the framework's query builder, scoped to the tenant, the actor's
+ * `viewAny` row filter and the model policy's `viewScope` ({@link chartPolicyAccess}). A custom
+ * route calling {@link computeMetric} doesn't get this for free: it must pass the combined filter
+ * (the grant's row filter AND `chartPolicyAccess(...)`'s filter) as its scope.
  *
  * @module
  */
@@ -50,6 +52,12 @@ export {
   resolveMetric,
 } from './metric.ts'
 export { Accumulator, type AccumulatorPartial, formatScaled, toScaled } from './numbers.ts'
+export {
+  type ChartPolicyAccess,
+  type ChartsPolicies,
+  chartPolicyAccess,
+  type PolicyRefusal,
+} from './policy.ts'
 export {
   ChartsProblem,
   type ChartsProblemCode,

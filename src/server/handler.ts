@@ -15,6 +15,9 @@
  * 3. **Permission before validation**: a 422 lists allowed field names, which someone without
  *    `viewAny` must not learn. The check matches the framework's list route: allowed when
  *    `can(<permission>.viewAny)` allows it, or when the row filter is not FALSE (conditional rules).
+ *    **Then the model's class policy** (`policy.ts`): its `viewAny` must allow too, and its list
+ *    scope (`viewScope`) is ANDed into the row filter. The grant alone carries no row rule on a
+ *    table without a tenant column; the policy only ever narrows it. No policy: hidden.
  * 4. **Field permissions** (`fields.ts`): the metric is narrowed to the fields the actor may read
  *    (`PermissionProvider.filterableFields`). A metric whose aggregated field, split or date field
  *    is unreadable is hidden like an unknown name; groupings and filters are narrowed.
@@ -75,19 +78,34 @@ import {
   resolveMetric,
   schemaToken,
 } from './metric.ts'
+import {
+  type ChartPolicyAccess,
+  type ChartsPolicies,
+  chartPolicyAccess,
+  type PolicyRefusal,
+} from './policy.ts'
 import { ChartsProblem, jsonResponse, problemResponse } from './problems.ts'
 import { planRequest } from './request.ts'
+
+/** The most distinct policy failures logged per handler (a policy message may vary per user). */
+const MAX_LOGGED_POLICY_FAILURES = 100
 
 /**
  * How to build the handler.
  *
  * @example
- * createChartsHandler({ metrics: [revenue, perMonth], permissions })
+ * createChartsHandler({ metrics: [revenue, perMonth], permissions, policies: app.make(PolicyRegistryToken) })
  */
 export interface ChartsHandlerOptions {
   readonly metrics: readonly Metric[]
   /** Decides `viewAny` and supplies the row filter (`@strutvane/auth`, or any implementation). */
   readonly permissions: PermissionProvider
+  /**
+   * The app's class policies (the framework's `PolicyRegistry`): each metric's model policy must
+   * allow `viewAny`, and its `viewScope` narrows the rows (see `policy.ts`). Required: there is no
+   * safe default, and a model without a policy shows no chart.
+   */
+  readonly policies: ChartsPolicies
   /** URL prefix. Default `/api/_charts`. */
   readonly basePath?: string
   readonly logger?: Logger
@@ -172,7 +190,7 @@ export const DEFAULT_CACHE_TTL = 60
  * @throws TypeError for a duplicate metric name or an invalid base path (a boot-time mistake).
  *
  * @example
- * const charts = createChartsHandler({ metrics, permissions, logger })
+ * const charts = createChartsHandler({ metrics, permissions, policies: registry, logger })
  */
 export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandler {
   const basePath = trimSlash(options.basePath ?? DEFAULT_BASE_PATH)
@@ -201,9 +219,43 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
       `createChartsHandler: maxGroups must be a whole number from 1 to 1000000; got ${String(maxGroups)}.`,
     )
 
+  /** Metrics already logged as hidden for a policy without `viewScope` (logged once each). */
+  const unscoped = new Set<string>()
+  /** Policy failures already logged (metric + message), bounded. */
+  const failedPolicies = new Set<string>()
+
   /**
-   * `viewAny`, the row filter and the readable fields. Throws {@link hiddenProblem} without
-   * `viewAny`, or when a field the metric can't do without is unreadable.
+   * The model policy's access, or why the metric is hidden. A policy that throws or answers
+   * malformed rules hides the metric like any refusal (never every row), so a real metric name
+   * still answers like a typo and one broken policy can't take the whole manifest down. Each
+   * metric and message is logged once per process (the check runs before the request budget is
+   * spent, so logging every request would let a user flood the log).
+   */
+  const policyAccess = async (
+    metric: ResolvedMetric,
+    actor: Actor | null,
+  ): Promise<ChartPolicyAccess | PolicyRefusal | 'policy_failed'> => {
+    try {
+      return await chartPolicyAccess(options.policies, metric.model, actor)
+    } catch (error) {
+      const seen = `${metric.name}\u0000${error instanceof Error ? error.message : String(error)}`
+      if (failedPolicies.has(seen) || failedPolicies.size >= MAX_LOGGED_POLICY_FAILURES)
+        return 'policy_failed'
+      failedPolicies.add(seen)
+      logger?.error('charts.policy_failed', {
+        metric: metric.name,
+        model: metric.model.name,
+        error: describe(error),
+        effect: "This metric is hidden: the model's policy threw or returned malformed rules.",
+      })
+      return 'policy_failed'
+    }
+  }
+
+  /**
+   * `viewAny`, the row filter and the readable fields: the PermissionProvider's grant, then the
+   * model's class policy on top. Throws {@link hiddenProblem} when either refuses, or when a field
+   * the metric can't do without is unreadable.
    */
   const authorize = async (
     metric: ResolvedMetric,
@@ -211,16 +263,35 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
   ): Promise<{ filter: QueryFilter; view: ResolvedMetric; fields: string | null }> => {
     const permission = viewAnyPermission(metric.permission)
     const decision = await options.permissions.can(actor, permission, { type: metric.permission })
-    const filter = await options.permissions.filterFor(actor, permission, metric.permission)
-    if (!decision.allowed && (filter.op === 'false' || actor === null)) throw hiddenProblem(actor)
+    const granted = await options.permissions.filterFor(actor, permission, metric.permission)
+    if (!decision.allowed && (granted.op === 'false' || actor === null)) throw hiddenProblem(actor)
+    // The grant is necessary, not sufficient: the model's own policy decides the rows, as the
+    // model's list endpoint does.
+    const policy = await policyAccess(metric, actor)
+    if (typeof policy === 'string') {
+      if (policy === 'needs_view_scope' && !unscoped.has(metric.name)) {
+        unscoped.add(metric.name)
+        logger?.warn('charts.policy_needs_view_scope', {
+          metric: metric.name,
+          model: metric.model.name,
+          effect:
+            "This metric is hidden: the model's policy has view() but no viewScope(), so an aggregate can't be limited to the rows view() allows. Add viewScope(user) to the policy.",
+        })
+      }
+      throw hiddenProblem(actor)
+    }
+    const filter = bothFilters(granted, policy.filter)
     // Field rules belong to the table whose values are shown: with a `permission` naming another
     // resource, the fields must be readable under both (that resource only decides viewAny and
-    // the row filter).
+    // the row filter). The model's policy narrows them further.
     const readable = intersect(
-      await readableFields(options.permissions, actor, metric.permission),
-      metric.permission === metric.model.table
-        ? undefined
-        : await readableFields(options.permissions, actor, metric.model.table),
+      intersect(
+        await readableFields(options.permissions, actor, metric.permission),
+        metric.permission === metric.model.table
+          ? undefined
+          : await readableFields(options.permissions, actor, metric.model.table),
+      ),
+      policy.readable,
     )
     const view = narrowMetric(metric, readable)
     if (view === undefined) throw hiddenProblem(actor)
@@ -434,6 +505,13 @@ export function createChartsHandler(options: ChartsHandlerOptions): ChartsHandle
       }
     },
   }
+}
+
+/** Rows allowed by both filters (`true` restricts nothing). */
+function bothFilters(a: QueryFilter, b: QueryFilter): QueryFilter {
+  if (a.op === 'true') return b
+  if (b.op === 'true') return a
+  return { op: 'and', filters: [a, b] }
 }
 
 /** The fields readable under both rules; `undefined` (no rule) restricts nothing. */

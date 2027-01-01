@@ -29,6 +29,7 @@ import {
   USER,
 } from '../support/fixture.ts'
 import { call, NOW, result } from '../support/http.ts'
+import { OPEN_POLICIES } from '../support/policies.ts'
 
 const revenue = defineMetric({
   name: 'invoices.revenue',
@@ -124,6 +125,7 @@ describe('load limits (sqlite)', () => {
       expect(DEFAULT_MAX_GROUPS).toBe(10_000)
       expect(DEFAULT_MAX_ROWS).toBe(20_000)
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [revenue],
         permissions: permissions(),
         now: () => NOW,
@@ -140,6 +142,7 @@ describe('load limits (sqlite)', () => {
     test('the 61st request in a minute is 429 with Retry-After; the next window opens again', async () => {
       let now = NOW.getTime()
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [total],
         permissions: permissions(),
         now: () => new Date(now),
@@ -161,6 +164,7 @@ describe('load limits (sqlite)', () => {
 
     test('budgets are per actor and per tenant; refusals never cost another actor', async () => {
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [total],
         permissions: permissions(),
         now: () => NOW,
@@ -181,6 +185,7 @@ describe('load limits (sqlite)', () => {
 
     test('a refused permission check does not spend the budget', async () => {
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [total],
         permissions: permissions({ allow: false }),
         now: () => NOW,
@@ -194,6 +199,7 @@ describe('load limits (sqlite)', () => {
   describe('concurrency', () => {
     test('computations beyond maxConcurrent are refused with 429 while others run', async () => {
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [revenue],
         permissions: permissions(),
         now: () => NOW,
@@ -214,6 +220,7 @@ describe('load limits (sqlite)', () => {
 
     test('a failing computation releases its slot', async () => {
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [revenue],
         permissions: permissions(),
         now: () => NOW,
@@ -231,6 +238,7 @@ describe('load limits (sqlite)', () => {
       const puts: (number | undefined)[] = []
       const store = new Map<string, unknown>()
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [byStatus],
         permissions: permissions(),
         now: () => NOW,
@@ -289,7 +297,12 @@ describe('rate limiter', () => {
     expect(() => createRateLimiter({ requests: 0, perSeconds: 60 })).toThrow(TypeError)
     expect(() => createRateLimiter({ requests: 5, perSeconds: 1.5 })).toThrow(/whole numbers/)
     expect(() =>
-      createChartsHandler({ metrics: [], permissions: permissions(), maxConcurrent: 0 }),
+      createChartsHandler({
+        policies: OPEN_POLICIES,
+        metrics: [],
+        permissions: permissions(),
+        maxConcurrent: 0,
+      }),
     ).toThrow(/maxConcurrent/)
   })
 

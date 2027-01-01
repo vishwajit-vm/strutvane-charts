@@ -39,6 +39,7 @@ import {
 } from '../support/fixture.ts'
 import { call, NOW, result, values } from '../support/http.ts'
 import { computeMetric as legacyComputeMetric } from '../support/legacy-engine.ts'
+import { OPEN_POLICIES } from '../support/policies.ts'
 
 function docker(...args: string[]): string {
   return execFileSync('docker', args, {
@@ -198,6 +199,7 @@ describe.skipIf(!available).each(ENGINES)('string groups on $label', (engine) =>
     }
   }
   const handler = createChartsHandler({
+    policies: OPEN_POLICIES,
     metrics: [byAuthor, top2, views, privateByName, privateScore],
     permissions: permissions(),
     now: () => NOW,

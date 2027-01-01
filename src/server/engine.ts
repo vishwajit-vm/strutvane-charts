@@ -81,14 +81,20 @@ export const MAX_GROUPS_LIMIT = 1_000_000
 export const DEFAULT_MAX_ROWS = 20_000
 
 /**
- * Who is asking, the row filter their permission allows, and the limits of one computation.
+ * Who is asking, the row filter their permission and the model's policy allow, and the limits of
+ * one computation.
  *
  * @example
  * const scope: EngineScope = { actor, filter: { op: 'true' }, signal: request.signal }
  */
 export interface EngineScope {
   readonly actor: Actor | null
-  /** The `viewAny` row filter from the PermissionProvider. */
+  /**
+   * Every row rule, combined: the PermissionProvider's `viewAny` row filter **and** the model
+   * policy's scope from `chartPolicyAccess` (`{ op: 'and', filters: [granted, policy.filter] }`).
+   * Passing the provider's filter alone skips the policy, so a table without a tenant column would
+   * be counted across every team: the handler always combines both, and a custom route must too.
+   */
   readonly filter: QueryFilter
   /** The most groups the database may return. Default {@link DEFAULT_MAX_GROUPS}. */
   readonly maxGroups?: number

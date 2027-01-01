@@ -35,6 +35,7 @@ import {
 } from '../support/fixture.ts'
 import { call, NOW } from '../support/http.ts'
 import { computeMetric as legacyComputeMetric } from '../support/legacy-engine.ts'
+import { OPEN_POLICIES } from '../support/policies.ts'
 
 const ledgerMetrics = (['sum', 'avg', 'min', 'max'] as const).map((fn) =>
   defineMetric({
@@ -141,6 +142,7 @@ describe('cancellation and limits (sqlite)', () => {
     const withSignal = vi.spyOn(Builder.prototype, 'withSignal')
     try {
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [byStatus],
         permissions: permissions(),
         now: () => NOW,
@@ -161,11 +163,18 @@ describe('cancellation and limits (sqlite)', () => {
   test('maxGroups outside the framework bounds fails at boot', () => {
     for (const maxGroups of [0, -1, 1.5, MAX_GROUPS_LIMIT + 1, Number.NaN])
       expect(
-        () => createChartsHandler({ metrics: [byStatus], permissions: permissions(), maxGroups }),
+        () =>
+          createChartsHandler({
+            policies: OPEN_POLICIES,
+            metrics: [byStatus],
+            permissions: permissions(),
+            maxGroups,
+          }),
         String(maxGroups),
       ).toThrow(/maxGroups must be a whole number from 1 to 1000000/)
     expect(() =>
       createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [byStatus],
         permissions: permissions(),
         maxGroups: MAX_GROUPS_LIMIT,
@@ -175,6 +184,7 @@ describe('cancellation and limits (sqlite)', () => {
 
   test('too many groups is a 422 payload_too_large with the catalog message', async () => {
     const handler = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [byStatus],
       permissions: permissions(),
       now: () => NOW,

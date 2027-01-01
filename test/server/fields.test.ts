@@ -26,6 +26,7 @@ import {
   USER,
 } from '../support/fixture.ts'
 import { type Answer, call, issueCodes, NOW, result } from '../support/http.ts'
+import { OPEN_POLICIES } from '../support/policies.ts'
 
 const revenue = defineMetric({
   name: 'invoices.revenue',
@@ -70,6 +71,7 @@ function allowedHint(answer: Answer): string[] {
 
 function handlerFor(readable: readonly string[] | undefined) {
   return createChartsHandler({
+    policies: OPEN_POLICIES,
     metrics: [revenue, count],
     permissions: permissions(readable === undefined ? {} : { readable }),
     now: () => NOW,
@@ -158,6 +160,7 @@ describe('field permissions (sqlite)', () => {
   test('a provider answering something other than a set is treated as "nothing readable"', async () => {
     const provider = permissions()
     const handler = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [revenue, count],
       permissions: {
         ...provider,
@@ -174,6 +177,7 @@ describe('field permissions (sqlite)', () => {
   test('a provider that fails answers 500 and never opens the metric', async () => {
     const provider = permissions()
     const handler = createChartsHandler({
+      policies: OPEN_POLICIES,
       metrics: [revenue],
       permissions: {
         ...provider,
@@ -199,6 +203,7 @@ describe('field permissions (sqlite)', () => {
     }
     const make = (readable: readonly string[]) =>
       createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [revenue],
         permissions: permissions({ readable }),
         now: () => NOW,

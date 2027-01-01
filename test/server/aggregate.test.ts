@@ -19,6 +19,7 @@ import {
   USER,
 } from '../support/fixture.ts'
 import { call, NOW, result, values } from '../support/http.ts'
+import { OPEN_POLICIES } from '../support/policies.ts'
 
 const metrics = [
   defineMetric({
@@ -99,6 +100,7 @@ const metrics = [
 describe.each(ENGINES)('aggregates on %s', (engine) => {
   let connection: Connection
   const handler = createChartsHandler({
+    policies: OPEN_POLICIES,
     metrics,
     permissions: permissions(),
     now: () => NOW,

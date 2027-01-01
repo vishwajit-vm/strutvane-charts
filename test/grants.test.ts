@@ -31,6 +31,7 @@ import { formatMessage } from '../src/shared/messages.ts'
 import { viewAnyPermission } from '../src/shared/permissions.ts'
 import { Invoice, openEngine, permissions, TENANT_A, USER } from './support/fixture.ts'
 import { call, NOW } from './support/http.ts'
+import { OPEN_POLICIES } from './support/policies.ts'
 
 /** The skeleton's `User` model, as the generated metrics file imports it. */
 class User extends Model('users') {}
@@ -109,6 +110,7 @@ describe('the permission names', () => {
     ])('%s', async (_, metric) => {
       const access = permissions()
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [metric],
         permissions: access,
         now: () => NOW,

@@ -29,6 +29,7 @@ import {
   USER,
 } from '../support/fixture.ts'
 import { call, issueCodes, NOW, result, values } from '../support/http.ts'
+import { OPEN_POLICIES } from '../support/policies.ts'
 
 const BIG = '1000000.00'
 
@@ -79,6 +80,7 @@ const metrics = [
 describe.each(ENGINES)('security on %s', (engine) => {
   let connection: Connection
   const open = createChartsHandler({
+    policies: OPEN_POLICIES,
     metrics,
     permissions: permissions(),
     now: () => NOW,
@@ -174,9 +176,14 @@ describe.each(ENGINES)('security on %s', (engine) => {
         '/metrics/invoices.count/extra', // not a metric path
         '/nothing-here',
       ]
-      const closed = createChartsHandler({ metrics, permissions: permissions({ allow: false }) })
+      const closed = createChartsHandler({
+        policies: OPEN_POLICIES,
+        metrics,
+        permissions: permissions({ allow: false }),
+      })
       // Allowed, but the aggregated and date fields are unreadable: hidden too.
       const narrowed = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics,
         permissions: permissions({ allow: true, readable: ['status'] }),
       })
@@ -212,7 +219,11 @@ describe.each(ENGINES)('security on %s', (engine) => {
     })
 
     test('an authorised admin sees the metric and its manifest entry; the same names stay hidden to others', async () => {
-      const open = createChartsHandler({ metrics, permissions: permissions({ allow: true }) })
+      const open = createChartsHandler({
+        policies: OPEN_POLICIES,
+        metrics,
+        permissions: permissions({ allow: true }),
+      })
       const manifest = await call(open, '/manifest', { actor: USER, tenantId: TENANT_A })
       expect(manifest.status).toBe(200)
       expect(JSON.stringify(manifest.body)).toContain('invoices.count')
@@ -242,6 +253,7 @@ describe.each(ENGINES)('security on %s', (engine) => {
   describe('authorization', () => {
     test("the actor's row filter limits every number", async () => {
       const own = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics,
         now: () => NOW,
         permissions: permissions({
@@ -253,7 +265,11 @@ describe.each(ENGINES)('security on %s', (engine) => {
     })
 
     test('a row filter of FALSE with no permission is a 404 like an unknown name; for a guest it is 401', async () => {
-      const closed = createChartsHandler({ metrics, permissions: permissions({ allow: false }) })
+      const closed = createChartsHandler({
+        policies: OPEN_POLICIES,
+        metrics,
+        permissions: permissions({ allow: false }),
+      })
       const member = await call(closed, '/metrics/invoices.count', {
         actor: USER,
         tenantId: TENANT_A,
@@ -269,7 +285,11 @@ describe.each(ENGINES)('security on %s', (engine) => {
     })
 
     test('permission is checked before validation: no field names leak in a refusal', async () => {
-      const closed = createChartsHandler({ metrics, permissions: permissions({ allow: false }) })
+      const closed = createChartsHandler({
+        policies: OPEN_POLICIES,
+        metrics,
+        permissions: permissions({ allow: false }),
+      })
       const answer = await call(closed, '/metrics/invoices.revenue?groupBy=nope&filter[x][eq]=1', {
         actor: USER,
         tenantId: TENANT_A,
@@ -282,6 +302,7 @@ describe.each(ENGINES)('security on %s', (engine) => {
     test('the permission checked is <table>.viewAny (or the metric permission)', async () => {
       const provider = permissions()
       const handler = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics: [
           defineMetric({
             name: 'custom.perm',
@@ -307,6 +328,7 @@ describe.each(ENGINES)('security on %s', (engine) => {
     test('a policy that cannot be bound fails closed with a generic 500, logged', async () => {
       const logged: string[] = []
       const broken = createChartsHandler({
+        policies: OPEN_POLICIES,
         metrics,
         permissions: permissions({ filter: { field: 'no_such_column', op: 'eq', value: 1 } }),
         logger: recordingLogger(logged),
